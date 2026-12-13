@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.7",
+    "tag":  "v2026.12.13.8",
     "branch":  "main",
-    "commit":  "c28339e",
-    "releasedAt":  "2026-12-13T16:04:00Z",
-    "summary":  "Add persistent CI signing and in-app auto-updater",
-    "versionCode":  24,
-    "versionName":  "2026.12.13.7"
+    "commit":  "f8fcf84",
+    "releasedAt":  "2026-12-13T16:11:48Z",
+    "summary":  "Stabilize Robolectric FileProvider and PackageInstaller tests",
+    "versionCode":  25,
+    "versionName":  "2026.12.13.8"
 }

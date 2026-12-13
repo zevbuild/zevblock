@@ -12,6 +12,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.8] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.8` (`versionCode 25`)
+- **Commit:** `f8fcf84`
+- **Summary:** Stabilize Robolectric FileProvider and PackageInstaller tests
+
 ## [v2026.12.13.7] - 2026-12-13
 
 - **Type:** Release

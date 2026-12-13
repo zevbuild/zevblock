@@ -28,6 +28,10 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 21:42] - Stabilize Robolectric FileProvider & PackageInstaller Updater Tests
+- **Problem:** In CI run `49131648146`, 2 Robolectric tests in `AppUpdateManagerTest` flaked (`FileProvider.sCache` retaining an earlier `@Test`'s storage root across tests, and `ShadowPackageInstaller.ShadowSession.commit()` posting a synthetic callback ahead/behind test broadcasts).
+- **Change:** Added `apkUriProviderOverride` and `packageInstallerCommitOverride` hooks (defaulting to `FileProvider.getUriForFile` and `session.commit` in production, cleared in `resetForTest()`) in `AppUpdateManager.kt`, and injected them deterministically in `AppUpdateManagerTest.kt`.
+
 ### [2026-12-13 21:35] - Add Persistent CI Signing & In-App Auto-Update Flow
 - **AI Agent / Model**: Antigravity (Swarm: `ci-signing`, `updater-dev`, `verifier`)
 - **Objective**: Enable seamless in-place APK upgrades across CI releases, automatically re-check/download updates on foreground resume, and allow self-updates under Device Owner lockdown.
