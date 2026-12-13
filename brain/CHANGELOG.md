@@ -28,6 +28,18 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 22:11] - Fixed Accounting Screen Exemptions & Auto-Updating Open-Source Adult Filters
+- **AI Agent / Model**: Antigravity (Swarm: `filter-sync-dev`, `exemption-ui-dev`, `verifier`)
+- **Objective**: Prevent `"XXX"` false positives in trusted accounting/banking apps (`TrustedAppExemptions`, Option B) and add daily Wi-Fi auto-updating open-source adult DNS filter feeds (`HaGeZi NSFW`, `StevenBlack Porn`, `OISD NSFW`) with Partner lock enforcement.
+- **Files Modified / Created**:
+  - `app/src/main/java/com/zevbuild/zevblock/core/accessibility/TrustedAppExemptions.kt` *(new)* - Immutable curated accounting/spreadsheet/finance package allowlist rejecting browsers, messaging apps, and Settings/PackageInstaller packages.
+  - `app/src/main/java/com/zevbuild/zevblock/accessibility/ShieldAccessibilityService.kt` - Skips plain-text `inspectWindowForNsfw` scanning for exempt accounting/banking apps when enabled while preserving URL inspection, Settings guard, and DNS blocking.
+  - `app/src/main/java/com/zevbuild/zevblock/core/dns/OpenSourceFilterCatalog.kt`, `OpenSourceFilterManager.kt`, `FilterSyncJobService.kt` *(new)* - Verified HTTPS open-source feeds (`HaGeZi NSFW`, `StevenBlack Porn`, `OISD NSFW`), conditional ETag/Last-Modified sync, atomic `.tmp` cache writes, 15 MB per-feed cap, and 24h `JobScheduler` background sync.
+  - `app/src/main/java/com/zevbuild/zevblock/core/dns/DomainBlocklistMatcher.kt` - Atomic `syncedAdultDomains` hot-swap in non-bypassable Tier 1 and zero-regex streaming parser supporting hosts, wildcard `*.domain`, plain domain, and Adblock `||domain^` lines.
+  - `app/src/main/java/com/zevbuild/zevblock/vpn/DnsBlockerVpnService.kt`, `BootCompletedReceiver.kt`, `AndroidManifest.xml` - Registered `FilterSyncJobService`, loaded cached feeds during `ensureDependencies()`, armed periodic sync on boot/VPN start, and synced `inspectDomainLookup`.
+  - `app/src/main/java/com/zevbuild/zevblock/core/prefs/ZevBlockPreferences.kt`, `MainActivity.kt`, `SettingsScreen.kt`, `CustomRulesScreen.kt` - Added Settings exemption toggle (Partner-gated when enabling), Rules **Open-Source Adult Filter Feeds** card with Partner 24h/TOTP gate on disabling active feeds or auto-sync, and startup feed warmup.
+  - `app/src/test/java/com/zevbuild/zevblock/OpenSourceFilterAndExemptionTest.kt` *(new)* - Unit & Robolectric/Compose suite for exemptions, feed parsing/syncing, Partner gates, and Settings/Rules UI.
+
 ### [2026-12-13 21:42] - Stabilize Robolectric FileProvider & PackageInstaller Updater Tests
 - **Problem:** In CI run `49131648146`, 2 Robolectric tests in `AppUpdateManagerTest` flaked (`FileProvider.sCache` retaining an earlier `@Test`'s storage root across tests, and `ShadowPackageInstaller.ShadowSession.commit()` posting a synthetic callback ahead/behind test broadcasts).
 - **Change:** Added `apkUriProviderOverride` and `packageInstallerCommitOverride` hooks (defaulting to `FileProvider.getUriForFile` and `session.commit` in production, cleared in `resetForTest()`) in `AppUpdateManager.kt`, and injected them deterministically in `AppUpdateManagerTest.kt`.

@@ -10,7 +10,8 @@ This document reflects the current operational state, implemented features, veri
 | :--- | :--- | :--- |
 | **Virtual Split DNS Sinkhole** | ✅ Stable | Captures port 53 traffic on `10.254.1.1/32` & `fd00::1/128`. Routes non-DNS traffic directly. |
 | **SafeSearch VIP Interception** | ✅ Stable | Enforces strict VIP rewriting for Google, YouTube, Bing, Yahoo, DDG, Brave, Qwant. |
-| **Adult CDN Sinks** | ✅ Stable | Hierarchical in-memory suffix matching for 150+ adult CDN seeds (`phncdn`, `xhcdn`, etc.). |
+| **Adult CDN Sinks & Sync** | ✅ Stable | Hierarchical suffix matching for hardcoded adult seeds plus 24h Wi-Fi synced open-source feeds (`HaGeZi NSFW`, `StevenBlack Porn`, `OISD NSFW`) cached locally and enforced in Tier 1. |
+| **Accounting Screen Exemption** | ✅ Stable | `TrustedAppExemptions` skips plain-text keyword scans in fixed non-browser accounting/finance apps (`XXX` false positives) while preserving URL & DNS guards. |
 | **Accessibility URL Scraper** | ✅ Stable | Extracts address bars for 30+ Android browsers via `BrowserUrlExtractor`. |
 | **NSFW Content Detector** | ✅ Stable | Multilingual keywords, URL paths, query parameters (`?q=`, `&search_query=`), word-boundary regex. |
 | **Settings Anti-Tamper Guard**| ✅ Stable | Intercepts attempts to force-stop or uninstall in `com.android.settings`. |
@@ -40,6 +41,6 @@ This document reflects the current operational state, implemented features, veri
 
 ## 📋 Active Tasks & Backlog for Incoming AI Agents
 
-- [ ] **Dynamic Blocklist Syncing**: Add optional local caching mechanism for StevenBlack hosts list updates without requiring full APK upgrades.
+- [x] **Dynamic Blocklist Syncing**: Implemented cached daily Wi-Fi open-source adult filter syncing (`OpenSourceFilterManager`, `FilterSyncJobService`) for HaGeZi NSFW, StevenBlack Porn, and OISD NSFW without APK upgrades.
 - [ ] **Enhanced Telemetry Visualization**: Provide deeper historical statistics on daily blocked domains inside `ProtectionStatsManager` and Compose UI.
 - [ ] **Multi-Language Accessibility Lexicon**: Expand language coverage for on-screen NSFW classifiers to additional regional languages.

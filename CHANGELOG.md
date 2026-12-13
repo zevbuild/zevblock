@@ -13,6 +13,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.9] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.9` (`versionCode 26`)
+- **Commit:** `1d0f2b3`
+- **Summary:** Add accounting exemptions and auto-updating open-source adult filters
+
 ## [v2026.12.13.8] - 2026-12-13
 
 - **Type:** Release
