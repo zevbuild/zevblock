@@ -42,7 +42,29 @@ class NsfwContentDetector {
 
         // Search bypass keywords
         "unblock porn", "bypass vpn", "porn proxy", "adult vpn", "watch porn free",
-        "free porn", "sex video", "nude pics", "leaked nudes"
+        "free porn", "sex video", "nude pics", "leaked nudes",
+
+        // Hindi & Hinglish (transliterations & Devanagari)
+        "chudai", "chut", "lund", "bhosdike", "gaand", "antarvasna", "kamvasna",
+        "desi sex", "desi porn", "hindi sex",
+        "सेक्स", "पोर्न", "चुदाई", "चूत", "लंड", "नंगी", "हस्तमैथुन",
+
+        // Arabic
+        "سكس", "إباحي", "اباحي", "إباحية", "اباحية", "نيك", "شرموطة", "قحبة", "بورنو",
+
+        // Indonesian & Malay
+        "bokep", "bugil", "ngentot", "memek", "kontol", "pepek", "lucah", "mesum", "colmek", "tetek",
+
+        // Turkish
+        "sikiş", "sikis", "amcık", "amcik", "yarrak", "sakso", "otuzbir", "orospu",
+
+        // Russian
+        "порно", "порнуха", "секс", "сиськи", "пизда", "хуй", "ебля", "минет",
+        "мастурбация", "хентай", "эротика", "шлюха",
+
+        // Italian
+        "sesso", "pompino", "bocchino", "sborra", "scopata", "inculata",
+        "masturbazione", "pornostar", "donne nude"
     )
 
     private val explicitTlds = listOf(
@@ -60,6 +82,19 @@ class NsfwContentDetector {
         """(?i)(?:^|[\s=+]|://)[a-z0-9-]+(?:\.[a-z0-9-]+)*(\.(?:xxx|adult|porn|sex|sexy|cam|tube))(?=$|[/:\?#&\s"'(),;])"""
     )
 
+    private val urlHostPrefixRegex = Regex("""(?i)(?:^|[\s"'()])www\.[a-z0-9-]+""")
+    private val xxxTokenRegex = Regex("""(?i)(?<![\p{L}\p{M}\p{N}])xxx(?![\p{L}\p{M}\p{N}])""")
+    private val digitBeforeXxxRegex = Regex("""\d[-/:_.\s]+$""")
+    private val digitAfterXxxRegex = Regex("""^[-/:_.\s]+\d""")
+    private val currencySymbolBeforeRegex = Regex("""[$₹€£¥]\s*$""")
+    private val currencySymbolAfterRegex = Regex("""^\s*[$₹€£¥]""")
+    private val accountingCueBeforeRegex = Regex(
+        """(?i)(?:^|[^\p{L}\p{M}\p{N}])(?:rs\.?|inr|usd|eur|gbp|aud|cad|sgd|aed|jpy|a/c|acct|acc|inv|txn|ref|gst|vat|pan|tin|ssn|otp|pin|id|no|sr|bal|amt|qty|tax|bill|chq|utr|ifsc|iban|swift)[-/:_.\s]+$"""
+    )
+    private val accountingCueAfterRegex = Regex(
+        """(?i)^[-/:_.\s]+(?:rs\.?|inr|usd|eur|gbp|aud|cad|sgd|aed|jpy|acct|acc|inv|txn|ref|gst|vat|only)(?:$|[^\p{L}\p{M}\p{N}])"""
+    )
+
     // Stem prefixes that intentionally match inflections (e.g., masturbate/masturbation, freeporn)
     private val prefixStemKeywords = setOf("masturbat")
 
@@ -68,9 +103,9 @@ class NsfwContentDetector {
             .filter { it != "porn" && it != "porno" }
             .associateWith { kw ->
                 if (kw in prefixStemKeywords) {
-                    Regex("""(?i)(^|[^a-z0-9])${Regex.escape(kw)}""")
+                    Regex("""(?i)(^|[^\p{L}\p{M}\p{N}])${Regex.escape(kw)}""")
                 } else {
-                    Regex("""(?i)(^|[^a-z0-9])${Regex.escape(kw)}([^a-z0-9]|$)""")
+                    Regex("""(?i)(^|[^\p{L}\p{M}\p{N}])${Regex.escape(kw)}([^\p{L}\p{M}\p{N}]|$)""")
                 }
             }
     }
@@ -141,10 +176,16 @@ class NsfwContentDetector {
         // 3. Extract and inspect search queries (e.g. ?q=..., &query=...)
         val extractedQuery = extractSearchQuery(decoded)
         val textToInspect = extractedQuery ?: decoded
+        val isUrlOrSearchQuery = extractedQuery != null || isUrlCandidate(decoded)
 
         // 4. Word boundary and pattern matching against HARDCODED adult keywords (immutable baseline)
         for (keyword in nsfwKeywords) {
-            if (containsWordOrPattern(textToInspect, keyword)) {
+            val matched = if (keyword == "xxx" && !isUrlOrSearchQuery) {
+                containsExplicitXxxInPlainText(textToInspect)
+            } else {
+                containsWordOrPattern(textToInspect, keyword)
+            }
+            if (matched) {
                 return NsfwDetectionResult(
                     isNsfw = true,
                     matchedTerm = keyword,
@@ -194,6 +235,30 @@ class NsfwContentDetector {
         return match?.groupValues?.getOrNull(1)
     }
 
+    private fun isUrlCandidate(decoded: String): Boolean {
+        return decoded.contains("://") || urlHostPrefixRegex.containsMatchIn(decoded)
+    }
+
+    private fun containsExplicitXxxInPlainText(text: String): Boolean {
+        if (!text.contains("xxx")) return false
+        for (match in xxxTokenRegex.findAll(text)) {
+            val before = text.substring(0, match.range.first)
+            val after = text.substring(match.range.last + 1)
+            val isBracketed = (before.endsWith("[") && after.startsWith("]")) ||
+                (before.endsWith("(") && after.startsWith(")"))
+            val isAdjacentToDigit = digitBeforeXxxRegex.containsMatchIn(before) ||
+                digitAfterXxxRegex.containsMatchIn(after)
+            val isCurrencyOrAccounting = currencySymbolBeforeRegex.containsMatchIn(before) ||
+                currencySymbolAfterRegex.containsMatchIn(after) ||
+                accountingCueBeforeRegex.containsMatchIn(before) ||
+                accountingCueAfterRegex.containsMatchIn(after)
+            if (!isBracketed && !isAdjacentToDigit && !isCurrencyOrAccounting) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun containsWordOrPattern(text: String, keyword: String): Boolean {
         // Fast direct check
         if (!text.contains(keyword)) return false
@@ -205,7 +270,7 @@ class NsfwContentDetector {
 
         val regex = precompiledRegexes[keyword]
             ?: customKeywordRegexCache.computeIfAbsent(keyword) {
-                Regex("""(?i)(^|[^a-z0-9])${Regex.escape(it)}([^a-z0-9]|$)""")
+                Regex("""(?i)(^|[^\p{L}\p{M}\p{N}])${Regex.escape(it)}([^\p{L}\p{M}\p{N}]|$)""")
             }
         return regex.containsMatchIn(text)
     }
