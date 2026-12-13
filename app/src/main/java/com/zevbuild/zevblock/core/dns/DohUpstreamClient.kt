@@ -51,8 +51,10 @@ object DohUpstreamClient {
      * Custom OkHttp [Dns] resolver returning pinned family-safe bootstrap IPs directly
      * without consulting the system DNS resolver.
      */
-    internal val pinnedBootstrapDns: Dns = Dns { hostname ->
-        resolvePinnedBootstrapIps(hostname)
+    internal val pinnedBootstrapDns: Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            return resolvePinnedBootstrapIps(hostname)
+        }
     }
 
     internal val httpClient: OkHttpClient by lazy {
