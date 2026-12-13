@@ -55,6 +55,14 @@ class ZevBlockPreferences(context: Context) {
     private val _autoUpdateDownloadEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE_DOWNLOAD, true))
     val autoUpdateDownloadEnabled: StateFlow<Boolean> = _autoUpdateDownloadEnabled.asStateFlow()
 
+    private val _dohEnabled = MutableStateFlow(prefs.getBoolean(KEY_DOH_ENABLED, true))
+    val dohEnabled: StateFlow<Boolean> = _dohEnabled.asStateFlow()
+
+    private val _dohProviderId = MutableStateFlow(
+        normalizeDohProviderId(prefs.getString(KEY_DOH_PROVIDER_ID, DOH_PROVIDER_CLOUDFLARE_FAMILY))
+    )
+    val dohProviderId: StateFlow<String> = _dohProviderId.asStateFlow()
+
     init {
         AppLogger.init(appContext)
         applyToServices()
@@ -147,6 +155,21 @@ class ZevBlockPreferences(context: Context) {
         AppLogger.i(LogCategory.UPDATER, TAG, "Auto-download updates toggled: enabled=$enabled")
     }
 
+    fun setDohEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DOH_ENABLED, enabled).apply()
+        _dohEnabled.value = enabled
+        DnsBlockerVpnService.isDohEnabled = enabled
+        AppLogger.i(LogCategory.DNS, TAG, "Encrypted DoH toggled: enabled=$enabled")
+    }
+
+    fun setDohProviderId(providerId: String) {
+        val valid = normalizeDohProviderId(providerId)
+        prefs.edit().putString(KEY_DOH_PROVIDER_ID, valid).apply()
+        _dohProviderId.value = valid
+        DnsBlockerVpnService.dohProviderId = valid
+        AppLogger.i(LogCategory.DNS, TAG, "DoH upstream provider updated: provider=$valid")
+    }
+
     fun isAutoUpdateDownloadEnabled(): Boolean =
         prefs.getBoolean(KEY_AUTO_UPDATE_DOWNLOAD, true)
 
@@ -176,6 +199,8 @@ class ZevBlockPreferences(context: Context) {
         ShieldAccessibilityService.isSettingsGuardEnabled = _settingsGuardEnabled.value
         ShieldAccessibilityService.isAccountingAppExemptionEnabled = _exemptAccountingAppsEnabled.value
         DnsBlockerVpnService.safeSearchManager.isEnabled = _safeSearchEnabled.value
+        DnsBlockerVpnService.isDohEnabled = _dohEnabled.value
+        DnsBlockerVpnService.dohProviderId = _dohProviderId.value
     }
 
     companion object {
@@ -186,6 +211,13 @@ class ZevBlockPreferences(context: Context) {
         const val THEME_SYSTEM = "system"
         const val NOTIF_CLEAN = "clean"
         const val NOTIF_SPEED = "speed"
+        const val DOH_PROVIDER_CLOUDFLARE_FAMILY = "cloudflare_family"
+        const val DOH_PROVIDER_CLEANBROWSING = "cleanbrowsing_adult"
+
+        private fun normalizeDohProviderId(providerId: String?): String = when (providerId) {
+            DOH_PROVIDER_CLEANBROWSING -> DOH_PROVIDER_CLEANBROWSING
+            else -> DOH_PROVIDER_CLOUDFLARE_FAMILY
+        }
 
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_NOTIFICATION_MODE = "notification_mode"
@@ -202,6 +234,8 @@ class ZevBlockPreferences(context: Context) {
         private const val KEY_AUTO_UPDATE_DOWNLOAD = "auto_update_download_enabled"
         private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_tag"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_DOH_ENABLED = "doh_enabled"
+        private const val KEY_DOH_PROVIDER_ID = "doh_provider_id"
 
         fun applyFromStorage(context: Context) {
             ZevBlockPreferences(context).applyToServices()
