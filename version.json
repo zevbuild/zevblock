@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.9",
+    "tag":  "v2026.12.13.10",
     "branch":  "main",
-    "commit":  "1d0f2b3",
-    "releasedAt":  "2026-12-13T16:40:22Z",
-    "summary":  "Add accounting exemptions and auto-updating open-source adult filters",
-    "versionCode":  26,
-    "versionName":  "2026.12.13.9"
+    "commit":  "86e08ea",
+    "releasedAt":  "2026-12-13T16:43:49Z",
+    "summary":  "Fix CustomShieldRuleManager parameter in OpenSourceFilterAndExemptionTest",
+    "versionCode":  27,
+    "versionName":  "2026.12.13.10"
 }

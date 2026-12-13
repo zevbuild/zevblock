@@ -14,6 +14,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.10] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.10` (`versionCode 27`)
+- **Commit:** `86e08ea`
+- **Summary:** Fix CustomShieldRuleManager parameter in OpenSourceFilterAndExemptionTest
+
 ## [v2026.12.13.9] - 2026-12-13
 
 - **Type:** Release

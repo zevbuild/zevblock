@@ -28,6 +28,10 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 22:14] - Fix CustomShieldRuleManager Parameter in OpenSourceFilterAndExemptionTest
+- **Problem:** CI run `49135537972` failed `:app:compileDebugUnitTestKotlin` because two `CustomShieldRuleManager(...)` calls in `OpenSourceFilterAndExemptionTest.kt` omitted the 4th parameter `nsfwContentDetector`.
+- **Change:** Imported `NsfwContentDetector` and passed `NsfwContentDetector.shared` in `app/src/test/java/com/zevbuild/zevblock/OpenSourceFilterAndExemptionTest.kt`.
+
 ### [2026-12-13 22:11] - Fixed Accounting Screen Exemptions & Auto-Updating Open-Source Adult Filters
 - **AI Agent / Model**: Antigravity (Swarm: `filter-sync-dev`, `exemption-ui-dev`, `verifier`)
 - **Objective**: Prevent `"XXX"` false positives in trusted accounting/banking apps (`TrustedAppExemptions`, Option B) and add daily Wi-Fi auto-updating open-source adult DNS filter feeds (`HaGeZi NSFW`, `StevenBlack Porn`, `OISD NSFW`) with Partner lock enforcement.
