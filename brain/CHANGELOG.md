@@ -28,6 +28,10 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 22:41] - Fix AppLogger.logs Reference in DohUpstreamAndVpnTest
+- **Problem:** CI run `49138358736` failed `:app:compileDebugUnitTestKotlin` because `DohUpstreamAndVpnTest.kt` referenced `AppLogger.entries.value` instead of `AppLogger.logs.value`.
+- **Change:** Updated `app/src/test/java/com/zevbuild/zevblock/DohUpstreamAndVpnTest.kt` to read `AppLogger.logs.value`.
+
 ### [2026-12-13 22:37] - Fix OkHttp Dns Interface Implementation in DohUpstreamClient
 - **Problem:** CI run `49138055966` failed `:app:compileDebugKotlin` because `okhttp3.Dns` in OkHttp 4.10.0 is a non-SAM Kotlin `interface`.
 - **Change:** Replaced `Dns { hostname -> ... }` with `object : Dns { override fun lookup(...) }` in `app/src/main/java/com/zevbuild/zevblock/core/dns/DohUpstreamClient.kt`.

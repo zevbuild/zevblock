@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.13",
+    "tag":  "v2026.12.13.14",
     "branch":  "main",
-    "commit":  "503b326",
-    "releasedAt":  "2026-12-13T17:07:04Z",
-    "summary":  "Fix OkHttp Dns implementation in DohUpstreamClient",
-    "versionCode":  30,
-    "versionName":  "2026.12.13.13"
+    "commit":  "96438ed",
+    "releasedAt":  "2026-12-13T17:11:24Z",
+    "summary":  "Fix AppLogger.logs reference in DohUpstreamAndVpnTest",
+    "versionCode":  31,
+    "versionName":  "2026.12.13.14"
 }

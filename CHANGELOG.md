@@ -18,6 +18,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.14] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.14` (`versionCode 31`)
+- **Commit:** `96438ed`
+- **Summary:** Fix AppLogger.logs reference in DohUpstreamAndVpnTest
+
 ## [v2026.12.13.13] - 2026-12-13
 
 - **Type:** Release
