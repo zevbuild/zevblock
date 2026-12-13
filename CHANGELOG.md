@@ -17,6 +17,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.13] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.13` (`versionCode 30`)
+- **Commit:** `503b326`
+- **Summary:** Fix OkHttp Dns implementation in DohUpstreamClient
+
 ## [v2026.12.13.12] - 2026-12-13
 
 - **Type:** Release

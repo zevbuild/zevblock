@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.12",
+    "tag":  "v2026.12.13.13",
     "branch":  "main",
-    "commit":  "a42c6d9",
-    "releasedAt":  "2026-12-13T17:04:12Z",
-    "summary":  "Add Option A XXX guard, multi-lang lexicon, DoH DNS, OTA integrity \u0026 CI checksums",
-    "versionCode":  29,
-    "versionName":  "2026.12.13.12"
+    "commit":  "503b326",
+    "releasedAt":  "2026-12-13T17:07:04Z",
+    "summary":  "Fix OkHttp Dns implementation in DohUpstreamClient",
+    "versionCode":  30,
+    "versionName":  "2026.12.13.13"
 }

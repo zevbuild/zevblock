@@ -28,6 +28,10 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 22:37] - Fix OkHttp Dns Interface Implementation in DohUpstreamClient
+- **Problem:** CI run `49138055966` failed `:app:compileDebugKotlin` because `okhttp3.Dns` in OkHttp 4.10.0 is a non-SAM Kotlin `interface`.
+- **Change:** Replaced `Dns { hostname -> ... }` with `object : Dns { override fun lookup(...) }` in `app/src/main/java/com/zevbuild/zevblock/core/dns/DohUpstreamClient.kt`.
+
 ### [2026-12-13 22:35] - Option A XXX Guard, Multi-Lang Lexicon, Encrypted DoH, OTA Integrity & CI Checksums
 - **AI Agent / Model**: Antigravity (Swarm: `a11y-lexicon-dev`, `doh-vpn-dev`, `updater-ui-dev`, `ci-modernize`, `verifier`)
 - **Objective**: Eliminate `"XXX"` false positives across all apps (Option A), expand multi-language NSFW lexicon, encrypt upstream DNS via DoH, verify OTA SHA-256/signing certificates, offload preset reload to `Dispatchers.IO`, add 7-day category totals on Dashboard, and modernize CI with `.sha256` assets.
