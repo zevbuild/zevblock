@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.IntentSender
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -30,6 +31,8 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class AppReleaseInfo(
@@ -39,7 +42,8 @@ data class AppReleaseInfo(
     val releaseNotes: String,
     val downloadUrl: String,
     val publishedAt: String = "",
-    val assetSize: Long = 0L
+    val assetSize: Long = 0L,
+    val expectedSha256: String? = null
 )
 
 sealed class UpdateStatus {
@@ -48,7 +52,7 @@ sealed class UpdateStatus {
     data class UpdateAvailable(val release: AppReleaseInfo) : UpdateStatus()
     object UpToDate : UpdateStatus()
     data class Downloading(val progressPercent: Int) : UpdateStatus()
-    data class ReadyToInstall(val apkFile: File) : UpdateStatus()
+    data class ReadyToInstall(val apkFile: File, val expectedSha256: String? = null) : UpdateStatus()
     data class Error(val message: String) : UpdateStatus()
 }
 
@@ -65,11 +69,15 @@ object AppUpdateManager {
     const val UPDATE_CHECK_COOLDOWN_MS = 30L * 60L * 1000L
 
     private val VERSION_EXTRACT_REGEX = Regex("""\d+(?:\.\d+)*""")
+    private val SHA256_BODY_REGEX = Regex("""(?i)SHA-256\s*:\s*([0-9a-f]{64})""")
+    private val SHA256_HEX_REGEX = Regex("""\b([0-9a-fA-F]{64})\b""")
 
     private val _updateStatus = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
     val updateStatus: StateFlow<UpdateStatus> = _updateStatus.asStateFlow()
 
     private val isCheckInProgress = AtomicBoolean(false)
+    private val expectedSha256ByTag = ConcurrentHashMap<String, String>()
+    private val expectedSha256ByFilePath = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var activeDownloadId: Long = -1L
@@ -92,6 +100,7 @@ object AppUpdateManager {
     internal var packageInstallerCommitOverride: ((PackageInstaller.Session, IntentSender) -> Unit)? = null
     internal var canRequestPackageInstallsOverride: ((Context) -> Boolean)? = null
     internal var apkUriProviderOverride: ((Context, String, File) -> Uri)? = null
+    internal var apkSignatureVerifierOverride: ((Context, File) -> Boolean)? = null
 
     internal fun resetForTest(context: Context? = null) {
         context?.applicationContext?.let { appCtx ->
@@ -102,12 +111,15 @@ object AppUpdateManager {
         activeCandidateTag = null
         sessionUpdateChecked = false
         isCheckInProgress.set(false)
+        expectedSha256ByTag.clear()
+        expectedSha256ByFilePath.clear()
         clockProvider = { System.currentTimeMillis() }
         httpFetchOverride = null
         packageInstallerSessionCreatorOverride = null
         packageInstallerCommitOverride = null
         canRequestPackageInstallsOverride = null
         apkUriProviderOverride = null
+        apkSignatureVerifierOverride = null
         _updateStatus.value = UpdateStatus.Idle
     }
 
@@ -213,19 +225,26 @@ object AppUpdateManager {
             val body = json.optString("body", "Bug fixes and security improvements.")
             val publishedAt = json.optString("published_at", "")
 
-            // Find APK in assets
+            // Find APK and optional .sha256 checksum asset in assets
             val assets = json.optJSONArray("assets")
             var downloadUrl = ""
             var apkSize = 0L
+            var apkAssetName = ""
+            var shaAssetUrl = ""
 
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val asset = assets.getJSONObject(i)
                     val name = asset.optString("name", "")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        downloadUrl = asset.optString("browser_download_url", "")
+                    val url = asset.optString("browser_download_url", "")
+                    if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isBlank()) {
+                        downloadUrl = url
                         apkSize = asset.optLong("size", 0L)
-                        break
+                        apkAssetName = name
+                    } else if (name.endsWith(".sha256", ignoreCase = true)) {
+                        if (shaAssetUrl.isBlank() || (apkAssetName.isNotBlank() && name.equals("$apkAssetName.sha256", ignoreCase = true))) {
+                            shaAssetUrl = url
+                        }
                     }
                 }
             }
@@ -234,6 +253,13 @@ object AppUpdateManager {
             if (downloadUrl.isBlank() && tagName.isNotBlank()) {
                 downloadUrl = "https://github.com/$GITHUB_REPO/releases/download/$tagName/ZevBlock-latest.apk"
             }
+
+            val parsedSha256 = parseExpectedSha256FromBody(body)
+                ?: if (shaAssetUrl.isNotBlank() && isValidDownloadUrl(shaAssetUrl)) {
+                    fetchSha256FromAsset(shaAssetUrl)
+                } else {
+                    null
+                }
 
             val currentVersionName = getInstalledVersionName(appContext)
             val hasUpdate = isNewerVersion(currentVersionName, tagName)
@@ -253,8 +279,12 @@ object AppUpdateManager {
                 releaseNotes = body,
                 downloadUrl = downloadUrl,
                 publishedAt = publishedAt,
-                assetSize = apkSize
+                assetSize = apkSize,
+                expectedSha256 = parsedSha256
             )
+            if (parsedSha256 != null) {
+                expectedSha256ByTag[tagName] = parsedSha256
+            }
             AppLogger.i(LogCategory.UPDATER, TAG, "Update available: ${release.tagName} (installed=$currentVersionName)")
 
             var dismissedTag = ZevBlockPreferences.getDismissedUpdateTag(appContext)
@@ -273,7 +303,7 @@ object AppUpdateManager {
                 val existingApk = findReusableApk(appContext, release)
                 if (existingApk != null) {
                     activeCandidateTag = release.tagName
-                    val ready = UpdateStatus.ReadyToInstall(existingApk)
+                    val ready = UpdateStatus.ReadyToInstall(existingApk, release.expectedSha256)
                     _updateStatus.value = ready
                     AppLogger.i(LogCategory.UPDATER, TAG, "Reusing already downloaded APK for ${release.tagName}")
                     return@withContext ready
@@ -479,7 +509,174 @@ object AppUpdateManager {
                 }
             }
         }
-        return destination
+        return if (verifyDownloadedApk(appContext, destination, release.expectedSha256, updateStatusOnError = false)) {
+            destination
+        } else {
+            null
+        }
+    }
+
+    internal fun parseExpectedSha256FromBody(body: String?): String? {
+        if (body.isNullOrBlank()) return null
+        return SHA256_BODY_REGEX.find(body)?.groupValues?.getOrNull(1)?.lowercase()
+    }
+
+    private fun fetchSha256FromAsset(assetUrl: String): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(assetUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+                setRequestProperty("User-Agent", "ZevBlock-Android-App")
+            }
+            if (conn.responseCode == 200) {
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                SHA256_HEX_REGEX.find(text)?.groupValues?.getOrNull(1)?.lowercase()
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    internal fun computeSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            var bytesRead = input.read(buffer)
+            while (bytesRead > 0) {
+                digest.update(buffer, 0, bytesRead)
+                bytesRead = input.read(buffer)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    internal fun verifyDownloadedApk(
+        context: Context,
+        apkFile: File,
+        expectedSha256: String? = null,
+        updateStatusOnError: Boolean = true
+    ): Boolean {
+        val appContext = context.applicationContext
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
+            if (updateStatusOnError) {
+                _updateStatus.value = UpdateStatus.Error("APK file not found")
+            }
+            return false
+        }
+
+        val targetSha256 = expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: expectedSha256ByFilePath[apkFile.absolutePath]
+            ?: activeCandidateTag?.let { expectedSha256ByTag[it] }
+
+        if (targetSha256 != null) {
+            val actualSha256 = try {
+                computeSha256(apkFile)
+            } catch (e: Exception) {
+                AppLogger.e(LogCategory.UPDATER, TAG, "Failed computing APK SHA-256", e)
+                apkFile.delete()
+                if (updateStatusOnError) {
+                    _updateStatus.value = UpdateStatus.Error("Update integrity check failed.")
+                }
+                return false
+            }
+            if (actualSha256 != targetSha256) {
+                AppLogger.e(LogCategory.UPDATER, TAG, "APK SHA-256 mismatch: expected=$targetSha256 actual=$actualSha256")
+                apkFile.delete()
+                if (updateStatusOnError) {
+                    _updateStatus.value = UpdateStatus.Error("Update integrity check failed (SHA-256 mismatch).")
+                }
+                return false
+            }
+        }
+
+        val sigOverride = apkSignatureVerifierOverride
+        val signatureOk = if (sigOverride != null) {
+            sigOverride(appContext, apkFile)
+        } else {
+            verifyApkSignatureMatchesInstalled(appContext, apkFile)
+        }
+
+        if (!signatureOk) {
+            AppLogger.e(LogCategory.UPDATER, TAG, "APK signing certificate mismatch; rejecting update")
+            apkFile.delete()
+            if (updateStatusOnError) {
+                _updateStatus.value = UpdateStatus.Error("Update signing certificate verification failed.")
+            }
+            return false
+        }
+
+        return true
+    }
+
+    private fun verifyApkSignatureMatchesInstalled(appContext: Context, apkFile: File): Boolean {
+        return try {
+            val pm = appContext.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val archiveInfo = pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+                val archiveSigners = archiveInfo?.signingInfo?.let { info ->
+                    val raw = if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+                    raw?.map { sha256Hex(it.toByteArray()) }?.toSet()
+                }.orEmpty()
+
+                if (archiveInfo == null || archiveSigners.isEmpty()) {
+                    AppLogger.w(LogCategory.UPDATER, TAG, "Archive signing info unavailable; skipping archive certificate match")
+                    return true
+                }
+
+                val installedInfo = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                val installedSigners = installedInfo.signingInfo?.let { info ->
+                    val raw = if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+                    raw?.map { sha256Hex(it.toByteArray()) }?.toSet()
+                }.orEmpty()
+
+                if (installedSigners.isEmpty()) {
+                    AppLogger.w(LogCategory.UPDATER, TAG, "Installed signing info unavailable; skipping archive certificate match")
+                    return true
+                }
+
+                archiveSigners.any { it in installedSigners }
+            } else {
+                @Suppress("DEPRECATION")
+                val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                val archiveSigners = archiveInfo?.signatures?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+                if (archiveInfo == null || archiveSigners.isEmpty()) {
+                    AppLogger.w(LogCategory.UPDATER, TAG, "Archive signing info unavailable; skipping archive certificate match")
+                    return true
+                }
+
+                @Suppress("DEPRECATION")
+                val installedInfo = pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNATURES)
+                @Suppress("DEPRECATION")
+                val installedSigners = installedInfo.signatures?.map { sha256Hex(it.toByteArray()) }?.toSet().orEmpty()
+                if (installedSigners.isEmpty()) {
+                    AppLogger.w(LogCategory.UPDATER, TAG, "Installed signing info unavailable; skipping archive certificate match")
+                    return true
+                }
+
+                archiveSigners.any { it in installedSigners }
+            }
+        } catch (e: Exception) {
+            AppLogger.w(LogCategory.UPDATER, TAG, "APK signature check encountered error: ${e.message}")
+            true
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
     }
 
     /**
@@ -513,6 +710,10 @@ object AppUpdateManager {
             ZevBlockPreferences.setDismissedUpdateTag(appContext, null)
         }
         activeCandidateTag = release.tagName
+        release.expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { sha ->
+            expectedSha256ByTag[release.tagName] = sha
+            expectedSha256ByFilePath[destination.absolutePath] = sha
+        }
 
         if (destination.exists()) {
             destination.delete()
@@ -545,8 +746,11 @@ object AppUpdateManager {
                             destination.exists() &&
                             destination.length() > 0L
                         ) {
+                            if (!verifyDownloadedApk(appContext, destination, release.expectedSha256)) {
+                                return
+                            }
                             AppLogger.i(LogCategory.UPDATER, TAG, "APK download verified (size=${destination.length()}B)")
-                            _updateStatus.value = UpdateStatus.ReadyToInstall(destination)
+                            _updateStatus.value = UpdateStatus.ReadyToInstall(destination, release.expectedSha256)
                             if (isAppInForeground(appContext)) {
                                 installApk(appContext, destination)
                             } else {
@@ -600,6 +804,13 @@ object AppUpdateManager {
         AppLogger.init(appContext)
         if (!apkFile.exists() || apkFile.length() <= 0L) {
             _updateStatus.value = UpdateStatus.Error("APK file not found")
+            return
+        }
+
+        val readySha256 = (_updateStatus.value as? UpdateStatus.ReadyToInstall)
+            ?.takeIf { it.apkFile.absolutePath == apkFile.absolutePath }
+            ?.expectedSha256
+        if (!verifyDownloadedApk(appContext, apkFile, readySha256)) {
             return
         }
 

@@ -546,12 +546,20 @@ fun CustomRulesScreen(
                                 "Disable ${preset.displayName}",
                                 "Disabling an active open-source adult filter feed requires Partner TOTP or a 24-hour cooldown."
                             ) {
-                                OpenSourceFilterManager.setPresetEnabled(context, preset, false)
-                                onRulesChanged()
+                                scope.launch(Dispatchers.IO) {
+                                    OpenSourceFilterManager.setPresetEnabled(context, preset, false)
+                                    withContext(Dispatchers.Main) {
+                                        onRulesChanged()
+                                    }
+                                }
                             }
                         } else {
-                            OpenSourceFilterManager.setPresetEnabled(context, preset, enable)
-                            onRulesChanged()
+                            scope.launch(Dispatchers.IO) {
+                                OpenSourceFilterManager.setPresetEnabled(context, preset, enable)
+                                withContext(Dispatchers.Main) {
+                                    onRulesChanged()
+                                }
+                            }
                         }
                     }
                 )

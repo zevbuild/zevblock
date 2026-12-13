@@ -239,6 +239,28 @@ class ProtectionStatsManager(
         }
     }
 
+    fun get7DaySummary(): CategorySummary7d {
+        val days = synchronized(backing.lock) {
+            backing.past7Days.value
+        }
+        val dns = days.sumOf { it.dnsBlocked }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val screen = days.sumOf { it.screenBlocked }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val incognito = days.sumOf { it.incognitoBlocked }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val chat = days.sumOf { it.chatWarnings }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val settings = days.sumOf { it.settingsBlocked }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val total = (dns.toLong() + screen + incognito + chat + settings)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
+        return CategorySummary7d(
+            totalBlocks = total,
+            dnsBlocked = dns,
+            screenBlocked = screen,
+            incognitoBlocked = incognito,
+            chatWarnings = chat,
+            settingsBlocked = settings
+        )
+    }
+
     private fun refreshStatsLocked() {
         val pastDaysList = mutableListOf<DayStat>()
         val todayStr = getTodayDateString()
@@ -475,6 +497,15 @@ class ProtectionStatsManager(
         }
     }
 }
+
+data class CategorySummary7d(
+    val totalBlocks: Int,
+    val dnsBlocked: Int,
+    val screenBlocked: Int,
+    val incognitoBlocked: Int,
+    val chatWarnings: Int,
+    val settingsBlocked: Int
+)
 
 data class DayStat(
     val dayLabel: String,
