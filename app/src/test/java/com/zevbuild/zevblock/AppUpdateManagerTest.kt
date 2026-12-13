@@ -5,7 +5,9 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.content.pm.PackageInstaller
+import android.net.Uri
 import android.os.Environment
 import android.os.Looper
 import android.provider.Settings
@@ -303,6 +305,9 @@ class AppUpdateManagerTest {
 
         // 2. With install permission -> ACTION_VIEW + FileProvider URI
         AppUpdateManager.canRequestPackageInstallsOverride = { true }
+        AppUpdateManager.apkUriProviderOverride = { _, authority, file ->
+            Uri.parse("content://$authority/downloaded_apks/${file.name}")
+        }
         drainStartedActivities()
         AppUpdateManager.installApk(context, apkFile)
 
@@ -310,6 +315,10 @@ class AppUpdateManagerTest {
         assertNotNull(installIntent)
         assertEquals(Intent.ACTION_VIEW, installIntent.action)
         assertEquals("application/vnd.android.package-archive", installIntent.type)
+        assertEquals(
+            Uri.parse("content://${context.packageName}.provider/downloaded_apks/${apkFile.name}"),
+            installIntent.data
+        )
         assertTrue((installIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
     }
 
@@ -323,12 +332,21 @@ class AppUpdateManagerTest {
             writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x10, 0x20))
         }
 
+        var committedSession: PackageInstaller.Session? = null
+        var committedSender: IntentSender? = null
+        AppUpdateManager.packageInstallerCommitOverride = { session, intentSender ->
+            committedSession = session
+            committedSender = intentSender
+        }
+
         ZevBlockPreferences.setDismissedUpdateTag(context, "v2099.0.0")
         drainStartedActivities()
         AppUpdateManager.installApk(context, apkFile)
 
         // Device Owner uses PackageInstaller.Session, not ACTION_VIEW / unknown-apps settings
         assertNull(Shadows.shadowOf(app).nextStartedActivity)
+        assertNotNull("Expected PackageInstaller.Session commit to be invoked", committedSession)
+        assertNotNull("Expected commit IntentSender", committedSender)
         val packageInstaller = context.packageManager.packageInstaller
         val mySessions = packageInstaller.mySessions
         assertTrue("Expected committed PackageInstaller session", mySessions.isNotEmpty())
@@ -372,8 +390,14 @@ class AppUpdateManagerTest {
             writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04))
         }
 
+        var committedSender: IntentSender? = null
+        AppUpdateManager.packageInstallerCommitOverride = { _, intentSender ->
+            committedSender = intentSender
+        }
+
         // 1. Commit succeeds, then installer reports STATUS_FAILURE -> Error state
         AppUpdateManager.installApk(context, apkFile)
+        assertNotNull("Expected commit IntentSender", committedSender)
         val sessionId = context.packageManager.packageInstaller.mySessions.last().sessionId
         context.sendBroadcast(
             Intent("${context.packageName}.INSTALL_COMMIT")
@@ -392,12 +416,19 @@ class AppUpdateManagerTest {
             throw SecurityException("Simulated session creation failure")
         }
         AppUpdateManager.canRequestPackageInstallsOverride = { true }
+        AppUpdateManager.apkUriProviderOverride = { _, authority, file ->
+            Uri.parse("content://$authority/downloaded_apks/${file.name}")
+        }
         drainStartedActivities()
 
         AppUpdateManager.installApk(context, apkFile)
         val fallbackIntent = Shadows.shadowOf(app).nextStartedActivity
         assertNotNull(fallbackIntent)
         assertEquals(Intent.ACTION_VIEW, fallbackIntent.action)
+        assertEquals(
+            Uri.parse("content://${context.packageName}.provider/downloaded_apks/${apkFile.name}"),
+            fallbackIntent.data
+        )
     }
 
     // =========================================================================

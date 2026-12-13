@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.IntentSender
 import android.content.pm.PackageInstaller
 import android.net.Uri
 import android.os.Build
@@ -88,7 +89,9 @@ object AppUpdateManager {
     internal var clockProvider: () -> Long = { System.currentTimeMillis() }
     internal var httpFetchOverride: (suspend () -> Pair<Int, String>)? = null
     internal var packageInstallerSessionCreatorOverride: ((PackageInstaller, PackageInstaller.SessionParams) -> Int)? = null
+    internal var packageInstallerCommitOverride: ((PackageInstaller.Session, IntentSender) -> Unit)? = null
     internal var canRequestPackageInstallsOverride: ((Context) -> Boolean)? = null
+    internal var apkUriProviderOverride: ((Context, String, File) -> Uri)? = null
 
     internal fun resetForTest(context: Context? = null) {
         context?.applicationContext?.let { appCtx ->
@@ -102,7 +105,9 @@ object AppUpdateManager {
         clockProvider = { System.currentTimeMillis() }
         httpFetchOverride = null
         packageInstallerSessionCreatorOverride = null
+        packageInstallerCommitOverride = null
         canRequestPackageInstallsOverride = null
+        apkUriProviderOverride = null
         _updateStatus.value = UpdateStatus.Idle
     }
 
@@ -716,7 +721,8 @@ object AppUpdateManager {
                 pendingIntentFlags
             )
 
-            session.commit(pendingIntent.intentSender)
+            packageInstallerCommitOverride?.invoke(session, pendingIntent.intentSender)
+                ?: session.commit(pendingIntent.intentSender)
             committed = true
             AppLogger.i(LogCategory.UPDATER, TAG, "Committed Device Owner PackageInstaller session id=$sessionId")
             return true
@@ -765,7 +771,11 @@ object AppUpdateManager {
         }
 
         try {
-            val apkUri = FileProvider.getUriForFile(
+            val apkUri = apkUriProviderOverride?.invoke(
+                context,
+                "${context.packageName}.provider",
+                apkFile
+            ) ?: FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.provider",
                 apkFile
