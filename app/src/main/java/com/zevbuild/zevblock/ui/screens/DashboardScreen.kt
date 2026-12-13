@@ -69,6 +69,7 @@ import com.zevbuild.zevblock.R
 import com.zevbuild.zevblock.accessibility.AccessibilityLogEntry
 import com.zevbuild.zevblock.core.admin.DeviceOwnerStatus
 import com.zevbuild.zevblock.core.dns.DnsLogEntry
+import com.zevbuild.zevblock.core.stats.CategorySummary7d
 import com.zevbuild.zevblock.core.stats.DayStat
 import com.zevbuild.zevblock.core.stats.ProtectionStatsManager
 import com.zevbuild.zevblock.core.updater.AppUpdateManager
@@ -717,11 +718,24 @@ fun DashboardScreen(
 
         // 4. 7-Day Activity Bar Chart with Interactive Day Selection
         item(key = "weekly_bar_chart") {
-            WeeklyProtectionBarChart(
-                past7Days = past7Days,
-                streakDays = streakDays,
-                isCoreActive = isCoreActive
-            )
+            val summary7d = remember(past7Days, statsManager) {
+                statsManager?.get7DaySummary() ?: CategorySummary7d(
+                    totalBlocks = past7Days.sumOf { it.totalBlocks }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    dnsBlocked = past7Days.sumOf { it.dnsBlocked }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    screenBlocked = past7Days.sumOf { it.screenBlocked }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    incognitoBlocked = past7Days.sumOf { it.incognitoBlocked }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    chatWarnings = past7Days.sumOf { it.chatWarnings }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    settingsBlocked = past7Days.sumOf { it.settingsBlocked }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                WeeklyProtectionBarChart(
+                    past7Days = past7Days,
+                    streakDays = streakDays,
+                    isCoreActive = isCoreActive
+                )
+                WeeklyCategorySummaryRow(summary = summary7d)
+            }
         }
 
         // 5. 3 Independent Defense Layers + Accountability Status
@@ -1187,6 +1201,87 @@ fun WeeklyProtectionBarChart(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WeeklyCategorySummaryRow(summary: CategorySummary7d) {
+    val colors = ZevTheme.colors
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("weekly_category_summary_row"),
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.border)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "7-DAY CATEGORY BREAKDOWN",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = colors.textMuted,
+                    letterSpacing = 0.8.sp
+                )
+                Text(
+                    text = "${summary.totalBlocks} total",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = colors.teal
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                CategoryCountPill("DNS", summary.dnsBlocked, Modifier.weight(1f))
+                CategoryCountPill("Screen", summary.screenBlocked, Modifier.weight(1f))
+                CategoryCountPill("Incog", summary.incognitoBlocked, Modifier.weight(1f))
+                CategoryCountPill("Chat", summary.chatWarnings, Modifier.weight(1f))
+                CategoryCountPill("Tamper", summary.settingsBlocked, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryCountPill(
+    label: String,
+    count: Int,
+    modifier: Modifier = Modifier
+) {
+    val colors = ZevTheme.colors
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "$count",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+            color = colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

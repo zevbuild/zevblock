@@ -128,6 +128,7 @@ fun SettingsScreen(
     val settingsGuardOn by prefs.settingsGuardEnabled.collectAsState()
     val exemptAccountingOn by prefs.exemptAccountingAppsEnabled.collectAsState()
     val safeSearchOn by prefs.safeSearchEnabled.collectAsState()
+    val dohOn by prefs.dohEnabled.collectAsState()
     val autoUpdateDownloadOn by prefs.autoUpdateDownloadEnabled.collectAsState()
     val activeUpstream by DnsBlockerVpnService.activeUpstreamLabel.collectAsState()
     val updateStatus by AppUpdateManager.updateStatus.collectAsState()
@@ -402,6 +403,19 @@ fun SettingsScreen(
                                 !enable
                             ) { prefs.setSafeSearchEnabled(enable) }
                         }
+                    )
+                    HorizontalDivider(color = colors.border)
+                    GuardSwitchRow(
+                        title = "Encrypted DNS-over-HTTPS (DoH)",
+                        subtitle = "Encrypt upstream DNS queries to family-safe resolvers",
+                        checked = dohOn,
+                        onCheckedChange = { enable ->
+                            runGuardedChange(
+                                "Disabling Encrypted DNS-over-HTTPS requires Partner authorization.",
+                                !enable
+                            ) { prefs.setDohEnabled(enable) }
+                        },
+                        modifier = Modifier.testTag("settings_doh_switch")
                     )
                     HorizontalDivider(color = colors.border)
                     GuardSwitchRow(
