@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -84,6 +84,7 @@ jobs:
         run: ./gradlew testDebugUnitTest --no-daemon --stacktrace
 
       - name: Package APK for Distribution
+        id: package
         run: |
           mkdir -p dist
           APK_FILE=$(find app/build/outputs/apk/debug -name "*.apk" 2>/dev/null | head -n 1)
@@ -100,13 +101,22 @@ jobs:
           cp "$APK_FILE" "dist/ZevBlock-${SAFE_TAG}.apk"
           cp "$APK_FILE" dist/ZevBlock-v3.0.apk
           cp "$APK_FILE" dist/ZevBlock-latest.apk
+          sha256sum "dist/ZevBlock-${SAFE_TAG}.apk" > "dist/ZevBlock-${SAFE_TAG}.apk.sha256"
+          sha256sum dist/ZevBlock-latest.apk > dist/ZevBlock-latest.apk.sha256
+          echo "APK SHA-256 checksums:"
+          cat "dist/ZevBlock-${SAFE_TAG}.apk.sha256"
+          cat dist/ZevBlock-latest.apk.sha256
+          APK_SHA256=$(awk '{print $1}' "dist/ZevBlock-${SAFE_TAG}.apk.sha256")
+          echo "apk_sha256=${APK_SHA256}" >> "$GITHUB_OUTPUT"
           ls -la dist/
 
       - name: Upload APK as Workflow Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ZevBlock-v3.0-apk
-          path: dist/*.apk
+          path: |
+            dist/*.apk
+            dist/*.sha256
           if-no-files-found: error
           retention-days: 90
 
@@ -116,7 +126,10 @@ jobs:
         with:
           files: |
             dist/*.apk
+            dist/*.sha256
           name: ZevBlock ${{ github.ref_name }}
+          body: |
+            SHA-256: ${{ steps.package.outputs.apk_sha256 }}
           draft: false
           prerelease: false
           generate_release_notes: true
