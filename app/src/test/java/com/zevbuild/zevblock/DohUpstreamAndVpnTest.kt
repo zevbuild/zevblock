@@ -192,7 +192,7 @@ class DohUpstreamAndVpnTest {
         assertArrayEquals(udpAnswer, fallbackResolution.responseBytes)
 
         AppLogger.flush()
-        val dnsWarnings = AppLogger.entries.value.filter {
+        val dnsWarnings = AppLogger.logs.value.filter {
             it.category == LogCategory.DNS && it.level == LogLevel.WARN
         }
         assertTrue("Expected a DNS warning log when DoH falls back to UDP 53", dnsWarnings.isNotEmpty())
