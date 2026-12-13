@@ -1,0 +1,21 @@
+# Changelog
+
+All notable releases and rollbacks for **ZevBlock** are documented in this file.
+Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via `.\scripts\release.cmd` (or rolled back via `.\scripts\rollback.cmd`).
+
+---
+
+
+## [v2026.12.13.1] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.1` (`versionCode 18`)
+- **Commit:** `66697e8`
+- **Summary:** Add Father-of-Main release system
+
+## [v3.0-stable] - 2026-12-13
+
+- **Type:** Baseline
+- **Version:** `3.0` (`versionCode 17`)
+- **Commit:** `66697e8`
+- **Summary:** Initial Father-of-Main release baseline (versionName 3.0, versionCode 17)

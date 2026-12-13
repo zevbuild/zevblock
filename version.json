@@ -1,0 +1,9 @@
+{
+    "tag":  "v2026.12.13.1",
+    "branch":  "main",
+    "commit":  "66697e8",
+    "releasedAt":  "2026-12-13T10:44:28Z",
+    "summary":  "Add Father-of-Main release system",
+    "versionCode":  18,
+    "versionName":  "2026.12.13.1"
+}

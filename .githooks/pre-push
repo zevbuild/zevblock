@@ -1,0 +1,105 @@
+#!/bin/sh
+# Father-of-Main pre-push guard for ZevBlock.
+# Enforces that all updates to refs/heads/main are:
+#   1. Not deletions
+#   2. Fast-forward only (no force pushes / history rewrites)
+#   3. Accompanied in the same push by a valid annotated release tag
+#      matching ^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$ pointing to the pushed commit.
+
+ZERO_SHA="0000000000000000000000000000000000000000"
+TAG_REGEX='^v[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+$'
+
+# Read all push tuples from stdin up front so tag verification sees the full push set.
+PUSHED_TAGS=""
+MAIN_UPDATES=""
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -z "$remote_ref" ] && continue
+
+    case "$local_ref" in
+        refs/tags/*)
+            tag_name="${local_ref#refs/tags/}"
+            if [ "$local_sha" != "$ZERO_SHA" ] && printf '%s\n' "$tag_name" | grep -Eq "$TAG_REGEX"; then
+                obj_type=$(git cat-file -t "refs/tags/$tag_name" 2>/dev/null)
+                if [ "$obj_type" = "tag" ]; then
+                    peeled_sha=$(git rev-parse "refs/tags/${tag_name}^{commit}" 2>/dev/null)
+                    if [ -n "$peeled_sha" ]; then
+                        PUSHED_TAGS="${PUSHED_TAGS}${peeled_sha} ${tag_name}
+"
+                    fi
+                fi
+            fi
+            ;;
+    esac
+
+    if [ "$remote_ref" = "refs/heads/main" ]; then
+        MAIN_UPDATES="${MAIN_UPDATES}${local_ref} ${local_sha} ${remote_sha}
+"
+    fi
+done
+
+# Allow all pushes that do not touch refs/heads/main (including non-main branch deletions).
+if [ -z "$MAIN_UPDATES" ]; then
+    exit 0
+fi
+
+blocked=0
+
+# Validate every update targeting refs/heads/main.
+OLD_IFS="$IFS"
+IFS='
+'
+for entry in $MAIN_UPDATES; do
+    [ -z "$entry" ] && continue
+    IFS="$OLD_IFS"
+    set -- $entry
+    local_ref="$1"
+    local_sha="$2"
+    remote_sha="$3"
+
+    # Rule 1: Block deletion of main.
+    if [ "$local_sha" = "$ZERO_SHA" ]; then
+        echo "" >&2
+        echo "[BLOCKED] Deleting 'refs/heads/main' is forbidden by Father-of-Main." >&2
+        echo "          Use .\\scripts\\rollback.cmd for forward-only rollbacks." >&2
+        echo "" >&2
+        blocked=1
+        continue
+    fi
+
+    # Rule 2: Block force / non-fast-forward updates to main.
+    if [ "$remote_sha" != "$ZERO_SHA" ]; then
+        if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+            echo "" >&2
+            echo "[BLOCKED] Non-fast-forward / force push to 'main' is forbidden." >&2
+            echo "          Remote main: $remote_sha" >&2
+            echo "          Local commit: $local_sha" >&2
+            echo "          Use .\\scripts\\rollback.cmd for safe forward-only rollbacks," >&2
+            echo "          or pull/rebase on main before running .\\scripts\\release.cmd." >&2
+            echo "" >&2
+            blocked=1
+            continue
+        fi
+    fi
+
+    # Rule 3: Require a matching annotated release tag pushed in this invocation.
+    matched_tag=$(printf '%s' "$PUSHED_TAGS" | awk -v sha="$local_sha" '$1 == sha { print $2; exit }')
+    if [ -z "$matched_tag" ]; then
+        echo "" >&2
+        echo "[BLOCKED] Direct untagged push to 'main' is forbidden by Father-of-Main." >&2
+        echo "          Commit $local_sha has no matching annotated release tag" >&2
+        echo "          matching ^v[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}\\.[0-9]+$ in this push." >&2
+        echo "" >&2
+        echo "          To publish a release:   .\\scripts\\release.cmd -Message \"<summary>\"" >&2
+        echo "          To rollback safely:     .\\scripts\\rollback.cmd" >&2
+        echo "" >&2
+        blocked=1
+    fi
+done
+IFS="$OLD_IFS"
+
+if [ "$blocked" -ne 0 ]; then
+    exit 1
+fi
+
+exit 0

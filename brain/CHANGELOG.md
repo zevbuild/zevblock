@@ -28,6 +28,30 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 16:05] - Introduced Father-of-Main Release, Rollback & Guard System
+- **AI Agent / Model**: Antigravity
+- **Objective**: Establish a strict, repeatable Father-of-Main release and forward-only rollback system tailored for ZevBlock (Android / Gradle) with pre-push branch protection, automatic `versionCode`/`versionName` sync, a fast static audit gate, and documented agent rules.
+- **Files Modified / Created**:
+  - `version.json` *(new)* - Baseline release metadata anchored at `v3.0-stable` (`versionName` `3.0`, `versionCode` `17`).
+  - `CHANGELOG.md` *(new)* - Machine-managed root release changelog separate from `brain/CHANGELOG.md`.
+  - `scripts/lib/release-common.ps1` *(new)* - Shared PowerShell 5.1+ release helpers (`Assert-OnMainAndSynced`, `Get-NextReleaseTag`, `Get/Set-AndroidVersion`, `Update-VersionJson`, `Prepend-ChangelogEntry`, `Invoke-StaticAudit`, etc.).
+  - `scripts/release.ps1`, `scripts/release.cmd` *(new)* - Gated release workflow with `-DryRun`, `-SkipAudit`, and `-Yes` flags.
+  - `scripts/rollback.ps1`, `scripts/rollback.cmd` *(new)* - Forward-only rollback workflow preserving `scripts/`, `.githooks/`, `.agents/`, `brain/`, and `CHANGELOG.md` while incrementing `versionCode` and issuing a new `vYYYY.MM.DD.N` tag.
+  - `scripts/history.ps1`, `scripts/history.cmd` *(new)* - Release history, tag comparison, and live `version.json` inspection utilities.
+  - `scripts/setup-hooks.cmd` *(new)* - Configures `git config core.hooksPath .githooks`.
+  - `.githooks/pre-push` *(new)* - POSIX LF-only pre-push guard blocking deletions, force/non-fast-forward pushes, and untagged pushes to `refs/heads/main`.
+  - `.agents/rules/father-of-main-release.md` *(new)* - Documents the 5 mandatory Father-of-Main rules, quick reference commands, auto-sync behavior, static audit gate, and compatibility with `AGENT_RULES.md` / `brain/CHANGELOG.md`.
+  - `brain/CHANGELOG.md` - Recorded this Change Lock entry.
+- **Key Changes & Architecture Impact**:
+  - Enforces monotonic `vYYYY.MM.DD.N` annotated release tags on `main` alongside automatic `app/build.gradle.kts` `versionCode`/`versionName` updates.
+  - Keeps `brain/CHANGELOG.md` as the AI Change Lock ledger while root `CHANGELOG.md` tracks published releases and rollbacks.
+- **Security, Battery & Privacy Audit**:
+  - Tooling-only change; zero Android runtime, permission, battery, or telemetry impact. Static audit gate blocks staged secrets (`.env`, `*.jks`, `*.keystore`) and unresolved merge conflict markers.
+- **Verification**:
+  - Verified `.githooks/pre-push` uses LF-only line endings (0 CR bytes); full PowerShell AST, dry-run, history, and temp-repo pre-push hook verification delegated to `@verifier`.
+- **Next Steps / Open Items**:
+  - Complete verifier checks and review before committing/pushing the new release infrastructure.
+
 ### [2026-11-26 14:10] - Release v3.0-stable (Build 17) Published
 - **AI Agent / Model**: Antigravity
 - **Objective**: Bump ZevBlock to `v3.0` (`versionCode = 17`) and publish the `v3.0-stable` GitHub Release bundling the 4-tab Calm Fortress UI/UX redesign, Partner Vault hardening, ISO/IEC 18004 QR generator, and Concept 1 Monolith Z-Shield brand identity.
