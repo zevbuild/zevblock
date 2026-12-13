@@ -28,6 +28,10 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 22:22] - Dispatch Filter Sync Callback & Toast on Main Thread
+- **Problem:** In `CustomRulesScreen.kt`, `onSyncNow` called `onRulesChanged()` and `Toast.makeText(...).show()` on the resumed Compose test coroutine dispatcher after `withContext(Dispatchers.IO)`, causing `Preconditions.checkNotNull` NPE under Robolectric (`Can't toast on a thread that has not called Looper.prepare()`).
+- **Change:** Wrapped `onRulesChanged()` and `Toast.makeText(...).show()` inside `withContext(Dispatchers.Main)` in `app/src/main/java/com/zevbuild/zevblock/ui/screens/CustomRulesScreen.kt`.
+
 ### [2026-12-13 22:14] - Fix CustomShieldRuleManager Parameter in OpenSourceFilterAndExemptionTest
 - **Problem:** CI run `49135537972` failed `:app:compileDebugUnitTestKotlin` because two `CustomShieldRuleManager(...)` calls in `OpenSourceFilterAndExemptionTest.kt` omitted the 4th parameter `nsfwContentDetector`.
 - **Change:** Imported `NsfwContentDetector` and passed `NsfwContentDetector.shared` in `app/src/test/java/com/zevbuild/zevblock/OpenSourceFilterAndExemptionTest.kt`.

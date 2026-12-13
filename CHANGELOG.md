@@ -15,6 +15,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.11] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.11` (`versionCode 28`)
+- **Commit:** `b61047e`
+- **Summary:** Dispatch Sync Now UI toast on Dispatchers.Main
+
 ## [v2026.12.13.10] - 2026-12-13
 
 - **Type:** Release
