@@ -127,6 +127,7 @@ fun SettingsScreen(
     val chatWarnOn by prefs.chatWarningEnabled.collectAsState()
     val settingsGuardOn by prefs.settingsGuardEnabled.collectAsState()
     val safeSearchOn by prefs.safeSearchEnabled.collectAsState()
+    val autoUpdateDownloadOn by prefs.autoUpdateDownloadEnabled.collectAsState()
     val activeUpstream by DnsBlockerVpnService.activeUpstreamLabel.collectAsState()
     val updateStatus by AppUpdateManager.updateStatus.collectAsState()
 
@@ -623,6 +624,18 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = colors.border)
 
+                    GuardSwitchRow(
+                        title = "Auto-Download Updates",
+                        subtitle = "Automatically fetch verified GitHub releases in the background",
+                        checked = autoUpdateDownloadOn,
+                        onCheckedChange = { enabled ->
+                            prefs.setAutoUpdateDownloadEnabled(enabled)
+                        },
+                        modifier = Modifier.testTag("settings_auto_update_download_switch")
+                    )
+
+                    HorizontalDivider(color = colors.border)
+
                     OutlinedButton(
                         onClick = {
                             resetLockoutMs = tamperLockManager.getLockoutRemainingMs()
@@ -774,11 +787,12 @@ private fun GuardSwitchRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
     subtitleColor: Color = ZevTheme.colors.textSecondary
 ) {
     val colors = ZevTheme.colors
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .toggleable(
                 value = checked,
