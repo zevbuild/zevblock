@@ -107,7 +107,7 @@ private val DarkColorScheme = darkColorScheme(
     onSurfaceVariant = TextSecondaryDark,
     outline = ShieldBorderDark,
     error = ShieldRed,
-    onError = Color.White
+    onError = Color(0xFF2B0000)
 )
 
 private val LightColorScheme = lightColorScheme(

@@ -1,14 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <device-admin xmlns:android="http://schemas.android.com/apk/res/android">
-    <uses-policies>
-        <limit-password />
-        <watch-login />
-        <reset-password />
-        <force-lock />
-        <wipe-data />
-        <expire-password />
-        <encrypted-storage />
-        <disable-camera />
-        <disable-keyguard-features />
-    </uses-policies>
+    <!-- Minimal policy declaration: ZevBlock only uses Device Owner / Admin restrictions
+         (uninstall block, always-on VPN, safe boot, Private DNS) and never requests
+         wipe-data, reset-password, force-lock, or disable-camera. -->
+    <uses-policies />
 </device-admin>

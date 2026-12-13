@@ -90,6 +90,7 @@ This document describes the architectural layout, core design patterns, componen
   - `OverlayManager` / `SecurityWarningOverlayActivity`: Calm recovery-focused intervention overlay displaying rule category badges and streak encouragement.
 
 ### 5. Diagnostics & Lifecycle
-- `BootCompletedReceiver`: Automatically reboots VPN and monitoring services when device restarts.
-- `CrashGuardManager`: Global uncaught exception handler ensuring that service crashes fail safely and recover quickly.
-- `AppUpdateManager`: Checks GitHub Releases API for OTA updates and informs the user when a new version is available.
+- `AppLogger` & `LogStore`: Privacy-safe rotating JSONL diagnostic logger (`filesDir/logs/zevblock.log` + `.1`, 512 KB / 2,000 entries) with 400-entry RAM `StateFlow` ring buffer, URL/secret redaction, `FileProvider` export, and in-app `LogViewerScreen` accessible from Settings.
+- `BootCompletedReceiver`: Automatically reboots VPN when user-unlocked and VPN was expected active.
+- `CrashGuardManager`: Global uncaught exception safeguard & coroutine exception handler backed by `AppLogger` and `LogStore`.
+- `AppUpdateManager`: Checks GitHub Releases API for OTA updates, verifies `DownloadManager` completion, and surfaces install prompts cleanly.

@@ -13,12 +13,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -56,6 +59,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zevbuild.zevblock.core.rules.CustomShieldRuleManager
@@ -82,7 +86,8 @@ fun CustomRulesScreen(
     ruleManager: CustomShieldRuleManager,
     tamperLockManager: TamperLockManager,
     hasPartnerConfigured: Boolean,
-    onNavigateToPartnerSetup: () -> Unit
+    onNavigateToPartnerSetup: () -> Unit,
+    onRulesChanged: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val colors = ZevTheme.colors
@@ -99,6 +104,7 @@ fun CustomRulesScreen(
 
     var itemToRemove by remember { mutableStateOf<Pair<String, RuleType>?>(null) }
     var totpInput by remember { mutableStateOf("") }
+    var deleteTotpError by remember { mutableStateOf<String?>(null) }
     var lockoutRemainingMs by remember { mutableLongStateOf(tamperLockManager.getLockoutRemainingMs()) }
 
     // Live 1-second tick for 24h pending removal countdowns
@@ -146,13 +152,14 @@ fun CustomRulesScreen(
                 val tabs = listOf(
                     "Domains (${customDomains.size})",
                     "Keywords (${customKeywords.size})",
-                    "Baseline & Lookup"
+                    "Baseline"
                 )
                 tabs.forEachIndexed { idx, label ->
                     val selected = selectedSegment == idx
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(10.dp)),
                         onClick = { selectedSegment = idx },
                         shape = RoundedCornerShape(10.dp),
@@ -160,7 +167,7 @@ fun CustomRulesScreen(
                         border = BorderStroke(1.dp, if (selected) colors.teal else colors.border)
                     ) {
                         Box(
-                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -168,7 +175,9 @@ fun CustomRulesScreen(
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (selected) colors.tealBtnFg else colors.textSecondary,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -203,16 +212,20 @@ fun CustomRulesScreen(
                         )
 
                         pendingRemovals.forEach { pending ->
+                            val pendingRuleType = runCatching { RuleType.valueOf(pending.type) }.getOrNull()
                             PendingRemovalItemRow(
                                 item = pending,
                                 onCancel = {
-                                    ruleManager.cancelPendingRemoval(pending.item)
+                                    ruleManager.cancelPendingRemoval(pending.item, pendingRuleType)
                                     Toast.makeText(context, "'${pending.item}' remains blocked.", Toast.LENGTH_SHORT).show()
                                 },
                                 onFinalize = {
-                                    val res = ruleManager.finalizeCooldownRemoval(pending.item)
+                                    val res = ruleManager.finalizeCooldownRemoval(pending.item, pendingRuleType)
                                     when (res) {
-                                        is RuleOperationResult.Success -> Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                        is RuleOperationResult.Success -> {
+                                            onRulesChanged()
+                                            Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                        }
                                         is RuleOperationResult.CooldownStarted -> Toast.makeText(context, "Still active: ${formatDurationClock(res.remainingMs)}", Toast.LENGTH_SHORT).show()
                                         else -> {}
                                     }
@@ -277,6 +290,7 @@ fun CustomRulesScreen(
                                         val res = if (isDomain) ruleManager.addDomain(input) else ruleManager.addKeyword(input)
                                         when (res) {
                                             is RuleOperationResult.Success -> {
+                                                onRulesChanged()
                                                 Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                                                 if (isDomain) domainInput = "" else keywordInput = ""
                                             }
@@ -356,6 +370,8 @@ fun CustomRulesScreen(
                         subtitle = if (isDomain) "Custom DNS Sinkhole (0.0.0.0)" else "Custom Screen & Chat Trigger",
                         onDelete = {
                             lockoutRemainingMs = tamperLockManager.getLockoutRemainingMs()
+                            deleteTotpError = null
+                            totpInput = ""
                             itemToRemove = Pair(entry, if (isDomain) RuleType.DOMAIN else RuleType.KEYWORD)
                         }
                     )
@@ -477,6 +493,7 @@ fun CustomRulesScreen(
             onDismissRequest = {
                 itemToRemove = null
                 totpInput = ""
+                deleteTotpError = null
             },
             containerColor = colors.surface,
             title = {
@@ -487,7 +504,10 @@ fun CustomRulesScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text(
                         text = "Deleting '$item' requires Partner 6-digit TOTP authorization or a 24-hour hardware cooldown.",
                         fontSize = 13.sp,
@@ -529,9 +549,21 @@ fun CustomRulesScreen(
                             if (hasPartnerConfigured) {
                                 SegmentedOtpInput(
                                     value = totpInput,
-                                    onValueChange = { totpInput = it },
+                                    onValueChange = {
+                                        totpInput = it
+                                        deleteTotpError = null
+                                    },
                                     inputTestTag = "rule_delete_totp_input"
                                 )
+                                if (deleteTotpError != null && lockoutRemainingMs <= 0L) {
+                                    Text(
+                                        text = deleteTotpError!!,
+                                        fontSize = 12.sp,
+                                        color = colors.red,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.testTag("rule_delete_totp_error")
+                                    )
+                                }
                                 Button(
                                     onClick = {
                                         val res = if (type == RuleType.DOMAIN) {
@@ -541,13 +573,20 @@ fun CustomRulesScreen(
                                         }
                                         when (res) {
                                             is RuleOperationResult.Success -> {
+                                                onRulesChanged()
                                                 Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
                                                 itemToRemove = null
                                                 totpInput = ""
+                                                deleteTotpError = null
                                             }
                                             is RuleOperationResult.TotpFailed -> {
                                                 lockoutRemainingMs = tamperLockManager.getLockoutRemainingMs()
-                                                Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+                                                totpInput = ""
+                                                deleteTotpError = if (lockoutRemainingMs > 0L) {
+                                                    "Verification locked for ${formatDurationClock(lockoutRemainingMs)}."
+                                                } else {
+                                                    res.message
+                                                }
                                             }
                                             else -> {}
                                         }
@@ -563,6 +602,7 @@ fun CustomRulesScreen(
                                 OutlinedButton(
                                     onClick = {
                                         itemToRemove = null
+                                        deleteTotpError = null
                                         onNavigateToPartnerSetup()
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -581,6 +621,7 @@ fun CustomRulesScreen(
                             Toast.makeText(context, "24-hour cooldown started for '$item'.", Toast.LENGTH_LONG).show()
                             itemToRemove = null
                             totpInput = ""
+                            deleteTotpError = null
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
@@ -596,6 +637,7 @@ fun CustomRulesScreen(
                     onClick = {
                         itemToRemove = null
                         totpInput = ""
+                        deleteTotpError = null
                     }
                 ) {
                     Text("Cancel", color = colors.textMuted)

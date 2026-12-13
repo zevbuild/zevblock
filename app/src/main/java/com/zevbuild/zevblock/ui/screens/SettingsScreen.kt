@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,14 +18,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
@@ -61,8 +68,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zevbuild.zevblock.core.accessibility.NsfwContentDetector
@@ -98,7 +107,10 @@ fun SettingsScreen(
     isBatteryExempt: Boolean,
     hasNotificationPermission: Boolean,
     hasPartnerConfigured: Boolean,
+    isBypassActive: Boolean = false,
+    bypassRemainingMs: Long = 0L,
     onOpenGuidedSetup: () -> Unit,
+    onOpenDiagnosticLogs: () -> Unit = {},
     onTestOverlay: () -> Unit,
     onViewPurposeMission: () -> Unit,
     onStartTestCooldown: () -> Unit
@@ -167,7 +179,10 @@ fun SettingsScreen(
                 Text("Reset Statistics", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         text = "Enter your accountability partner's 6-digit TOTP code to permanently clear streak and block counters.",
                         fontSize = 13.sp,
@@ -252,7 +267,16 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("System Health & Permissions", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(
+                            text = "System Health & Permissions",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         ZevStatusBadge(
                             label = if (deviceOwnerStatus.isDeviceOwner) "OWNER" else "STANDARD",
                             color = if (deviceOwnerStatus.isDeviceOwner) colors.green else colors.teal
@@ -351,7 +375,12 @@ fun SettingsScreen(
                     HorizontalDivider(color = colors.border)
                     GuardSwitchRow(
                         title = "Settings Tamper Guard",
-                        subtitle = "Intercept force-stop, uninstall & Accessibility tampering",
+                        subtitle = if (isBypassActive) {
+                            "Suspended during Temporary Bypass (${formatDurationClock(bypassRemainingMs)} left)"
+                        } else {
+                            "Intercept force-stop, uninstall & Accessibility tampering"
+                        },
+                        subtitleColor = if (isBypassActive) colors.amberSoftText else colors.textSecondary,
                         checked = settingsGuardOn,
                         onCheckedChange = { enable ->
                             runGuardedChange(
@@ -385,7 +414,10 @@ fun SettingsScreen(
                                 val selected = notifMode == mode
                                 OutlinedButton(
                                     onClick = { prefs.setNotificationMode(mode) },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 46.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = if (selected) colors.teal.copy(alpha = 0.16f) else colors.background
@@ -396,7 +428,10 @@ fun SettingsScreen(
                                         text = label,
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (selected) colors.teal else colors.textSecondary
+                                        color = if (selected) colors.teal else colors.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -425,7 +460,10 @@ fun SettingsScreen(
                             val selected = themeMode == mode
                             OutlinedButton(
                                 onClick = { prefs.setThemeMode(mode) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = if (selected) colors.teal.copy(alpha = 0.16f) else colors.background
@@ -436,7 +474,10 @@ fun SettingsScreen(
                                     text = label,
                                     fontSize = 12.sp,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (selected) colors.teal else colors.textSecondary
+                                    color = if (selected) colors.teal else colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -489,10 +530,11 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text("App Version & Updates", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                             Text("v${AppUpdateManager.getInstalledVersionName(context)} • GitHub Releases", fontSize = 12.sp, color = colors.teal)
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = {
                                 scope.launch {
@@ -504,8 +546,13 @@ fun SettingsScreen(
                                     }
                                 }
                             },
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.card),
-                            shape = RoundedCornerShape(10.dp)
+                            enabled = updateStatus !is UpdateStatus.Checking,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.card,
+                                disabledContainerColor = colors.card.copy(alpha = 0.6f)
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("settings_check_update_button")
                         ) {
                             if (updateStatus is UpdateStatus.Checking) {
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), color = colors.teal, strokeWidth = 2.dp)
@@ -517,30 +564,178 @@ fun SettingsScreen(
                         }
                     }
 
+                    when (val status = updateStatus) {
+                        is UpdateStatus.UpdateAvailable -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.background)
+                                    .border(1.dp, colors.teal.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                    .padding(12.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "Update Available: ${status.release.tagName}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.teal
+                                    )
+                                    Button(
+                                        onClick = { AppUpdateManager.downloadApk(context, status.release) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.greenBtn),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text("Download & Install", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.greenBtnFg)
+                                    }
+                                }
+                            }
+                        }
+                        is UpdateStatus.Downloading -> {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), color = colors.teal, strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Downloading update package...", fontSize = 12.sp, color = colors.textSecondary)
+                            }
+                        }
+                        is UpdateStatus.ReadyToInstall -> {
+                            Button(
+                                onClick = { AppUpdateManager.installApk(context, status.apkFile) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_install_update_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.greenBtn),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Install Downloaded Update", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.greenBtnFg)
+                            }
+                        }
+                        is UpdateStatus.Error -> {
+                            Text(
+                                text = "Update error: ${status.message}",
+                                fontSize = 12.sp,
+                                color = colors.red
+                            )
+                        }
+                        else -> {}
+                    }
+
                     HorizontalDivider(color = colors.border)
 
                     OutlinedButton(
                         onClick = {
-                            if (!hasPartnerConfigured) {
-                                Toast.makeText(context, "Pair an accountability partner first to authorize stats reset.", Toast.LENGTH_LONG).show()
-                            } else {
-                                resetLockoutMs = tamperLockManager.getLockoutRemainingMs()
-                                showResetStatsDialog = true
-                            }
+                            resetLockoutMs = tamperLockManager.getLockoutRemainingMs()
+                            showResetStatsDialog = true
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        enabled = hasPartnerConfigured,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 46.dp)
+                            .testTag("settings_reset_stats_button"),
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, colors.red.copy(alpha = 0.5f))
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasPartnerConfigured) colors.red.copy(alpha = 0.5f) else colors.border
+                        )
                     ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.red)
+                        Icon(
+                            Icons.Default.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = if (hasPartnerConfigured) colors.red else colors.textMuted
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Reset Statistics (Partner Required)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.red)
+                        Text(
+                            text = if (hasPartnerConfigured) "Reset Statistics (Partner Required)" else "Reset Statistics",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (hasPartnerConfigured) colors.red else colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (!hasPartnerConfigured) {
+                        Text(
+                            text = "Pair an Accountability Partner first to unlock statistics reset.",
+                            fontSize = 11.sp,
+                            color = colors.textMuted
+                        )
                     }
                 }
             }
         }
 
-        // 6. Developer & QA Lab (Replaces former 5th bottom tab without cluttering main UI)
+        // 6. Diagnostics / Troubleshooting
+        item(key = "settings_diagnostics_troubleshooting") {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.surface),
+                border = BorderStroke(1.dp, colors.border)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Diagnostics / Troubleshooting",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button, onClick = onOpenDiagnosticLogs)
+                            .testTag("open_diagnostic_logs_row"),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.background,
+                        border = BorderStroke(1.dp, colors.border)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Description,
+                                    contentDescription = null,
+                                    tint = colors.teal,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = "Diagnostic Logs",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = "View, filter, copy & export sanitized system logs",
+                                        fontSize = 12.sp,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Open Diagnostic Logs",
+                                tint = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7. Developer & QA Lab (Replaces former 5th bottom tab without cluttering main UI)
         item(key = "settings_dev_lab") {
             DeveloperLabCard(
                 expanded = devLabEnabled,
@@ -568,7 +763,7 @@ private fun HealthChip(title: String, active: Boolean, modifier: Modifier = Modi
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(if (active) "ACTIVE" else "OFF", fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, color = c)
-            Text(title, fontSize = 11.sp, color = colors.textSecondary, maxLines = 1)
+            Text(title, fontSize = 11.sp, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -578,23 +773,29 @@ private fun GuardSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    subtitleColor: Color = ZevTheme.colors.textSecondary
 ) {
     val colors = ZevTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-            Text(subtitle, fontSize = 12.sp, color = colors.textSecondary)
+            Text(subtitle, fontSize = 12.sp, color = subtitleColor)
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = colors.greenBtnFg,
                 checkedTrackColor = colors.greenBtn,
@@ -693,11 +894,15 @@ private fun DeveloperLabCard(
                                 CrashGuardManager.recordServiceRecovery("DevLab", "Simulated recovery check passed")
                                 memorySummary = CrashGuardManager.getMemorySummaryMb()
                             },
-                            modifier = Modifier.weight(1f).testTag("crash_guard_simulate_button"),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp)
+                                .testTag("crash_guard_simulate_button"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.teal),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("Test Guard", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.tealBtnFg)
+                            Text("Test Guard", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.tealBtnFg, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         Button(
                             onClick = {
@@ -705,11 +910,15 @@ private fun DeveloperLabCard(
                                 clipboard?.setPrimaryClip(ClipData.newPlainText("ZevBlock Diagnostics", CrashGuardManager.buildDiagnosticReport()))
                                 Toast.makeText(context, "Diagnostic report copied", Toast.LENGTH_SHORT).show()
                             },
-                            modifier = Modifier.weight(1f).testTag("crash_guard_copy_button"),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp)
+                                .testTag("crash_guard_copy_button"),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.greenBtn),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("Copy Report", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.greenBtnFg)
+                            Text("Copy Report", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.greenBtnFg, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         if (diagnostics.isNotEmpty()) {
                             Button(
@@ -717,11 +926,14 @@ private fun DeveloperLabCard(
                                     CrashGuardManager.clearLogs()
                                     memorySummary = CrashGuardManager.getMemorySummaryMb()
                                 },
-                                modifier = Modifier.testTag("crash_guard_clear_button"),
+                                modifier = Modifier
+                                    .heightIn(min = 46.dp)
+                                    .testTag("crash_guard_clear_button"),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.redBtn),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
-                                Text("Clear", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.redBtnFg)
+                                Text("Clear", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.redBtnFg, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -730,18 +942,24 @@ private fun DeveloperLabCard(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = onTestOverlay,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.amber),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("Preview Overlay", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.amberBtnFg)
+                            Text("Preview Overlay", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.amberBtnFg, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = onStartTestCooldown,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("1m Test Delay", fontSize = 12.sp, color = colors.textPrimary)
+                            Text("1m Test Delay", fontSize = 12.sp, color = colors.textPrimary, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                         }
                     }
 

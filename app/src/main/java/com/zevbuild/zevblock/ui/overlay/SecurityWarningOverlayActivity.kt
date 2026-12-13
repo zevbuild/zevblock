@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
@@ -61,29 +63,65 @@ import kotlinx.coroutines.delay
  */
 class SecurityWarningOverlayActivity : ComponentActivity() {
 
+    private data class OverlayContentState(
+        val alertType: String,
+        val message: String,
+        val detail: String,
+        val category: String,
+        val streakDays: Int,
+        val triggerNonce: Int
+    )
+
+    private var overlayState by mutableStateOf(
+        OverlayContentState(
+            alertType = "Pause & Stay Focused",
+            message = "This action is restricted under your active ZevBlock safeguards.",
+            detail = "",
+            category = "SYSTEM SHIELD",
+            streakDays = 0,
+            triggerNonce = 0
+        )
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        updateStateFromIntent(intent)
 
-        val alertType = intent.getStringExtra(EXTRA_ALERT_TYPE) ?: "Pause & Stay Focused"
-        val message = intent.getStringExtra(EXTRA_MESSAGE) ?: "This action is restricted under your active ZevBlock safeguards."
-        val detail = intent.getStringExtra(EXTRA_DETAIL) ?: ""
-        val category = intent.getStringExtra(EXTRA_CATEGORY) ?: "SYSTEM SHIELD"
-        val streakDays = intent.getIntExtra(EXTRA_STREAK_DAYS, 0)
         val themeMode = ZevBlockPreferences(this).themeMode.value
 
         setContent {
+            val state = overlayState
             ZevBlockTheme(themeMode = themeMode) {
                 SecurityWarningOverlayScreen(
-                    alertType = alertType,
-                    message = message,
-                    detail = detail,
-                    category = category,
-                    streakDays = streakDays,
+                    alertType = state.alertType,
+                    message = state.message,
+                    detail = state.detail,
+                    category = state.category,
+                    streakDays = state.streakDays,
+                    triggerNonce = state.triggerNonce,
                     onDismiss = { finish() }
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        updateStateFromIntent(intent)
+    }
+
+    private fun updateStateFromIntent(newIntent: Intent?) {
+        if (newIntent == null) return
+        overlayState = OverlayContentState(
+            alertType = newIntent.getStringExtra(EXTRA_ALERT_TYPE) ?: "Pause & Stay Focused",
+            message = newIntent.getStringExtra(EXTRA_MESSAGE) ?: "This action is restricted under your active ZevBlock safeguards.",
+            detail = newIntent.getStringExtra(EXTRA_DETAIL) ?: "",
+            category = newIntent.getStringExtra(EXTRA_CATEGORY) ?: "SYSTEM SHIELD",
+            streakDays = newIntent.getIntExtra(EXTRA_STREAK_DAYS, 0),
+            triggerNonce = overlayState.triggerNonce + 1
+        )
     }
 
     companion object {
@@ -131,13 +169,14 @@ fun SecurityWarningOverlayScreen(
     detail: String,
     category: String = "SYSTEM SHIELD",
     streakDays: Int = 0,
+    triggerNonce: Int = 0,
     onDismiss: () -> Unit
 ) {
     val colors = ZevTheme.colors
-    var countdownSeconds by remember { mutableIntStateOf(6) }
-    var autoDismissPaused by remember { mutableStateOf(false) }
+    var countdownSeconds by remember(triggerNonce) { mutableIntStateOf(6) }
+    var autoDismissPaused by remember(triggerNonce) { mutableStateOf(false) }
 
-    LaunchedEffect(autoDismissPaused) {
+    LaunchedEffect(triggerNonce, autoDismissPaused) {
         if (!autoDismissPaused) {
             while (countdownSeconds > 0) {
                 delay(1000L)
@@ -169,6 +208,7 @@ fun SecurityWarningOverlayScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

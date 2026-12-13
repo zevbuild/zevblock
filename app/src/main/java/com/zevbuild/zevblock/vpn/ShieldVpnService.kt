@@ -1,7 +1,8 @@
 ﻿package com.zevbuild.zevblock.vpn
 
 /**
- * ShieldVpnService is an alias/subclass of DnsBlockerVpnService
- * to maintain backward compatibility with Deliverable 1 bindings.
+ * ShieldVpnService is a deprecated compatibility alias of DnsBlockerVpnService.
+ * Only DnsBlockerVpnService is registered in AndroidManifest.xml to prevent duplicate VPN profiles.
  */
+@Deprecated("Use DnsBlockerVpnService directly", ReplaceWith("DnsBlockerVpnService"))
 class ShieldVpnService : DnsBlockerVpnService()

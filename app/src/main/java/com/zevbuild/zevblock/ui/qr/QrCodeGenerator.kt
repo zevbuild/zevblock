@@ -14,6 +14,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /**
@@ -449,17 +453,20 @@ object QrCodeGenerator {
 }
 
 /**
- * Compose visual component for rendering the generated QR Code with a crisp quiet zone.
+ * Compose visual component for rendering the generated QR Code with an ISO/IEC 18004
+ * compliant >= 4-module quiet zone and accessibility semantics.
  */
 @Composable
 fun QrCodeView(
     data: String,
     modifier: Modifier = Modifier,
     backgroundColor: Color = Color.White,
-    codeColor: Color = Color(0xFF0F172A)
+    codeColor: Color = Color(0xFF0F172A),
+    contentDescription: String = "Accountability partner pairing QR code"
 ) {
     val matrix = remember(data) { QrCodeGenerator.encodeToMatrix(data) }
     val gridSize = matrix.size
+    val quietZoneModules = 4
 
     Box(
         modifier = modifier
@@ -467,18 +474,28 @@ fun QrCodeView(
             .clip(RoundedCornerShape(14.dp))
             .background(backgroundColor)
             .border(2.dp, Color(0xFFCBD5E1), RoundedCornerShape(14.dp))
-            .padding(16.dp)
+            .padding(6.dp)
+            .semantics {
+                this.contentDescription = contentDescription
+                this.role = Role.Image
+            }
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
-            val moduleWidth = size.width / gridSize
-            val moduleHeight = size.height / gridSize
+            val totalModules = gridSize + (quietZoneModules * 2)
+            val moduleWidth = size.width / totalModules
+            val moduleHeight = size.height / totalModules
+            val quietOffsetX = quietZoneModules * moduleWidth
+            val quietOffsetY = quietZoneModules * moduleHeight
 
             for (r in 0 until gridSize) {
                 for (c in 0 until gridSize) {
                     if (matrix[r][c]) {
                         drawRect(
                             color = codeColor,
-                            topLeft = Offset(c * moduleWidth, r * moduleHeight),
+                            topLeft = Offset(
+                                quietOffsetX + (c * moduleWidth),
+                                quietOffsetY + (r * moduleHeight)
+                            ),
                             size = Size(moduleWidth * 1.02f, moduleHeight * 1.02f)
                         )
                     }

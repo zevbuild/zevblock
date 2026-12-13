@@ -42,6 +42,13 @@ object DnsPacketParser {
         val protocol = bb.get(9).toInt() and 0xFF
         if (protocol != PROTOCOL_UDP) return null
 
+        val flagsAndOffset = bb.getShort(6).toInt() and 0xFFFF
+        val fragOffset = flagsAndOffset and 0x1FFF
+        if (fragOffset != 0) {
+            // Non-initial fragment; cannot parse UDP header directly
+            return null
+        }
+
         val srcIp = ByteArray(4)
         val dstIp = ByteArray(4)
         System.arraycopy(buffer, 12, srcIp, 0, 4)
@@ -167,26 +174,32 @@ object DnsPacketParser {
         // Parse Question Name (labels)
         var offset = 12
         val domainLabels = StringBuilder()
+        var sawTerminator = false
 
         while (offset < dnsPayload.size) {
             val labelLen = dnsPayload[offset].toInt() and 0xFF
             offset++
 
-            if (labelLen == 0) break // Root null terminator
+            if (labelLen == 0) {
+                sawTerminator = true
+                break // Root null terminator
+            }
 
             // Handle compression pointer (RFC 1035 4.1.4)
             if ((labelLen and 0xC0) == 0xC0) {
                 if (offset >= dnsPayload.size) return null
                 val pointerOffset = ((labelLen and 0x3F) shl 8) or (dnsPayload[offset].toInt() and 0xFF)
                 offset++
-                val pointedDomain = readDomainFromOffset(dnsPayload, pointerOffset)
-                if (pointedDomain != null) {
-                    if (domainLabels.isNotEmpty()) domainLabels.append(".")
-                    domainLabels.append(pointedDomain)
-                }
+                val pointedDomain = readDomainFromOffset(dnsPayload, pointerOffset) ?: return null
+                if (pointedDomain.isEmpty()) return null
+                if (domainLabels.isNotEmpty()) domainLabels.append(".")
+                domainLabels.append(pointedDomain)
+                sawTerminator = true
                 break
             }
 
+            // Reject reserved label prefixes (0x40, 0x80) and labels > 63 bytes (RFC 1035)
+            if ((labelLen and 0xC0) != 0 || labelLen > 63) return null
             if (offset + labelLen > dnsPayload.size) return null
 
             if (domainLabels.isNotEmpty()) {
@@ -196,12 +209,13 @@ object DnsPacketParser {
             offset += labelLen
         }
 
-        if (offset + 4 > dnsPayload.size) return null
+        if (!sawTerminator || offset + 4 > dnsPayload.size) return null
 
         val qType = ((dnsPayload[offset].toInt() and 0xFF) shl 8) or (dnsPayload[offset + 1].toInt() and 0xFF)
         val qClass = ((dnsPayload[offset + 2].toInt() and 0xFF) shl 8) or (dnsPayload[offset + 3].toInt() and 0xFF)
 
         val cleanDomain = domainLabels.toString().lowercase().trimEnd('.')
+        if (cleanDomain.isEmpty() || cleanDomain.length > 253) return null
         val questionEnd = offset + 4
 
         return ParsedDnsQuery(
@@ -255,33 +269,42 @@ object DnsPacketParser {
         // 4. Verify question in response matches original query name and type
         var offset = 12
         val respDomain = StringBuilder()
+        var sawTerminator = false
 
         while (offset < responseBytes.size) {
             val labelLen = responseBytes[offset].toInt() and 0xFF
             offset++
-            if (labelLen == 0) break
+            if (labelLen == 0) {
+                sawTerminator = true
+                break
+            }
 
             if ((labelLen and 0xC0) == 0xC0) {
                 if (offset >= responseBytes.size) return false
                 val ptr = ((labelLen and 0x3F) shl 8) or (responseBytes[offset].toInt() and 0xFF)
                 offset++
                 val pointed = readDomainFromOffset(responseBytes, ptr) ?: return false
-                if (respDomain.isNotEmpty()) respDomain.append(".")
-                respDomain.append(pointed)
+                if (pointed.isNotEmpty()) {
+                    if (respDomain.isNotEmpty()) respDomain.append(".")
+                    respDomain.append(pointed)
+                }
+                sawTerminator = true
                 break
             }
 
+            if ((labelLen and 0xC0) != 0 || labelLen > 63) return false
             if (offset + labelLen > responseBytes.size) return false
             if (respDomain.isNotEmpty()) respDomain.append(".")
             respDomain.append(String(responseBytes, offset, labelLen, Charsets.US_ASCII))
             offset += labelLen
         }
 
-        if (offset + 4 > responseBytes.size) return false
+        if (!sawTerminator || offset + 4 > responseBytes.size) return false
         val respQType = ((responseBytes[offset].toInt() and 0xFF) shl 8) or (responseBytes[offset + 1].toInt() and 0xFF)
         val respQClass = ((responseBytes[offset + 2].toInt() and 0xFF) shl 8) or (responseBytes[offset + 3].toInt() and 0xFF)
 
         val cleanRespDomain = respDomain.toString().lowercase().trimEnd('.')
+        if (cleanRespDomain.isEmpty()) return false
         if (cleanRespDomain != expectedQuery.question.name.lowercase().trimEnd('.')) {
             Log.w(TAG, "DNS validation rejected: Question name mismatch (got '$cleanRespDomain', expected '${expectedQuery.question.name}')")
             return false
@@ -300,31 +323,114 @@ object DnsPacketParser {
         return true
     }
 
+    data class ExtractedAddressRecord(val ip: String, val ttlSeconds: Int)
+
+    /**
+     * Extracts the first matching A (IPv4) or AAAA (IPv6) address record from a validated DNS response.
+     */
+    fun extractFirstAddressRecord(responseBytes: ByteArray, desiredType: Int): ExtractedAddressRecord? {
+        if (responseBytes.size < 12) return null
+        val qdCount = ((responseBytes[4].toInt() and 0xFF) shl 8) or (responseBytes[5].toInt() and 0xFF)
+        val anCount = ((responseBytes[6].toInt() and 0xFF) shl 8) or (responseBytes[7].toInt() and 0xFF)
+        if (anCount <= 0) return null
+
+        var offset = 12
+        for (q in 0 until qdCount) {
+            offset = skipDnsName(responseBytes, offset) ?: return null
+            if (offset + 4 > responseBytes.size) return null
+            offset += 4
+        }
+
+        for (a in 0 until anCount) {
+            offset = skipDnsName(responseBytes, offset) ?: return null
+            if (offset + 10 > responseBytes.size) return null
+            val type = ((responseBytes[offset].toInt() and 0xFF) shl 8) or (responseBytes[offset + 1].toInt() and 0xFF)
+            val rClass = ((responseBytes[offset + 2].toInt() and 0xFF) shl 8) or (responseBytes[offset + 3].toInt() and 0xFF)
+            val ttl = ((responseBytes[offset + 4].toInt() and 0xFF) shl 24) or
+                ((responseBytes[offset + 5].toInt() and 0xFF) shl 16) or
+                ((responseBytes[offset + 6].toInt() and 0xFF) shl 8) or
+                (responseBytes[offset + 7].toInt() and 0xFF)
+            val rdLength = ((responseBytes[offset + 8].toInt() and 0xFF) shl 8) or (responseBytes[offset + 9].toInt() and 0xFF)
+            offset += 10
+            if (offset + rdLength > responseBytes.size) return null
+
+            if (rClass == 1 && type == desiredType) {
+                val expectedLen = when (desiredType) {
+                    DnsRecordType.A -> 4
+                    DnsRecordType.AAAA -> 16
+                    else -> -1
+                }
+                if (rdLength == expectedLen) {
+                    val addrBytes = ByteArray(rdLength)
+                    System.arraycopy(responseBytes, offset, addrBytes, 0, rdLength)
+                    val hostAddr = try {
+                        java.net.InetAddress.getByAddress(addrBytes).hostAddress
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (!hostAddr.isNullOrEmpty()) {
+                        return ExtractedAddressRecord(ip = hostAddr, ttlSeconds = ttl.coerceAtLeast(30))
+                    }
+                }
+            }
+            offset += rdLength
+        }
+        return null
+    }
+
+    private fun skipDnsName(buffer: ByteArray, startOffset: Int): Int? {
+        var offset = startOffset
+        var steps = 0
+        while (offset < buffer.size && steps < 128) {
+            steps++
+            val len = buffer[offset].toInt() and 0xFF
+            offset++
+            if (len == 0) return offset
+            if ((len and 0xC0) == 0xC0) {
+                if (offset >= buffer.size) return null
+                return offset + 1
+            }
+            if ((len and 0xC0) != 0 || len > 63) return null
+            if (offset + len > buffer.size) return null
+            offset += len
+        }
+        return null
+    }
+
     private fun readDomainFromOffset(buffer: ByteArray, startOffset: Int, maxDepth: Int = 5): String? {
         if (maxDepth <= 0 || startOffset < 0 || startOffset >= buffer.size) return null
         var offset = startOffset
         val sb = StringBuilder()
+        var terminated = false
 
         while (offset < buffer.size) {
             val len = buffer[offset].toInt() and 0xFF
             offset++
-            if (len == 0) break
-
-            if ((len and 0xC0) == 0xC0) {
-                if (offset >= buffer.size) break
-                val ptr = ((len and 0x3F) shl 8) or (buffer[offset].toInt() and 0xFF)
-                val target = readDomainFromOffset(buffer, ptr, maxDepth - 1) ?: break
-                if (sb.isNotEmpty()) sb.append(".")
-                sb.append(target)
+            if (len == 0) {
+                terminated = true
                 break
             }
 
-            if (offset + len > buffer.size) break
+            if ((len and 0xC0) == 0xC0) {
+                if (offset >= buffer.size) return null
+                val ptr = ((len and 0x3F) shl 8) or (buffer[offset].toInt() and 0xFF)
+                val target = readDomainFromOffset(buffer, ptr, maxDepth - 1) ?: return null
+                if (target.isNotEmpty()) {
+                    if (sb.isNotEmpty()) sb.append(".")
+                    sb.append(target)
+                }
+                terminated = true
+                break
+            }
+
+            if ((len and 0xC0) != 0 || len > 63) return null
+            if (offset + len > buffer.size) return null
             if (sb.isNotEmpty()) sb.append(".")
             sb.append(String(buffer, offset, len, Charsets.US_ASCII))
             offset += len
         }
 
+        if (!terminated) return null
         return sb.toString()
     }
 }

@@ -1,6 +1,7 @@
 package com.zevbuild.zevblock.ui.screens
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.app.admin.DevicePolicyManager
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -18,11 +19,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -178,6 +182,7 @@ fun OnboardingScreen(
     val context = LocalContext.current
     val resolvedBatteryExempt = isBatteryExempt ?: checkBatteryOptimizationExempt(context)
     val resolvedNotificationGranted = hasNotificationPermission ?: checkNotificationPermissionGranted(context)
+    val restrictedSettingsAllowed = isRestrictedSettingsAllowed(context)
     val colors = ZevTheme.colors
     val scrollState = rememberScrollState()
     var step by remember { mutableIntStateOf(if (isVpnRunning && isAccessibilityActive) 2 else 1) }
@@ -199,18 +204,22 @@ fun OnboardingScreen(
                 Surface(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp)),
                     onClick = { step = idx },
                     shape = RoundedCornerShape(10.dp),
                     color = if (selected) colors.teal else colors.surface,
                     border = BorderStroke(1.dp, if (selected) colors.teal else colors.border)
                 ) {
-                    Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.padding(vertical = 12.dp, horizontal = 4.dp), contentAlignment = Alignment.Center) {
                         Text(
                             text = label,
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (selected) colors.tealBtnFg else colors.textSecondary
+                            color = if (selected) colors.tealBtnFg else colors.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -277,7 +286,10 @@ fun OnboardingScreen(
 
             1 -> {
                 // Step 2: Core Shield Activation (VPN + Accessibility + Notifications + Battery Keep-Alive)
-                if (!isAccessibilityActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (!isAccessibilityActive &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !restrictedSettingsAllowed
+                ) {
                     RestrictedSettingsBypassCard(context = context, isAccessibilityActive = isAccessibilityActive)
                 }
 
@@ -295,22 +307,40 @@ fun OnboardingScreen(
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
                         onClick = { step = 2 },
-                        modifier = Modifier.weight(1f).height(46.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.teal),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text("Optional Hardening", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = colors.tealBtnFg)
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Optional Hardening",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = colors.tealBtnFg,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
                         Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.tealBtnFg)
                     }
                     if (isVpnRunning && isAccessibilityActive && onFinishSetup != null) {
                         Button(
                             onClick = onFinishSetup,
-                            modifier = Modifier.weight(1f).height(46.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 46.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = colors.greenBtn),
                             shape = RoundedCornerShape(10.dp)
                         ) {
-                            Text("Finish Setup", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = colors.greenBtnFg)
+                            Text(
+                                text = "Finish Setup",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = colors.greenBtnFg,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -471,26 +501,44 @@ fun RestrictedSettingsBypassCard(context: Context, isAccessibilityActive: Boolea
                     onClick = { openAppInfoSettings(context) },
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .heightIn(min = 46.dp)
                         .testTag("open_app_info_button"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.amber),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.amberBtnFg)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("1. App Info", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.amberBtnFg)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "1. App Info",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.amberBtnFg,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 OutlinedButton(
                     onClick = { openAccessibilitySettings(context) },
                     modifier = Modifier
                         .weight(1f)
-                        .height(46.dp)
+                        .heightIn(min = 46.dp)
                         .testTag("open_accessibility_from_guide_button"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, colors.border)
                 ) {
-                    Text("2. Accessibility", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    Text(
+                        text = "2. Accessibility",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -625,18 +673,27 @@ fun VpnPermissionCard(
 
             Button(
                 onClick = onLaunchVpn,
+                enabled = !isRunning,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp)
+                    .heightIn(min = 46.dp)
                     .testTag("activate_vpn_button"),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.teal),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.teal,
+                    disabledContainerColor = colors.card,
+                    contentColor = colors.tealBtnFg,
+                    disabledContentColor = colors.green
+                ),
+                border = if (isRunning) BorderStroke(1.dp, colors.border) else null,
                 shape = RoundedCornerShape(10.dp)
             ) {
                 Text(
                     text = if (isRunning) "DNS Sinkhole Running" else "Grant VPN & Start Shield",
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
-                    color = colors.tealBtnFg
+                    color = if (isRunning) colors.green else colors.tealBtnFg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -808,6 +865,43 @@ fun checkNotificationPermissionGranted(context: Context): Boolean {
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     } else {
         true
+    }
+}
+
+/**
+ * Queries Android 13+ AppOps ACCESS_RESTRICTED_SETTINGS state so the warning card
+ * is automatically hidden once the user has allowed restricted settings in App Info.
+ */
+fun isRestrictedSettingsAllowed(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return try {
+        val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val uid = context.applicationInfo.uid
+        val pkg = context.packageName
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow("android:access_restricted_settings", uid, pkg)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow("android:access_restricted_settings", uid, pkg)
+        }
+        mode == AppOpsManager.MODE_ALLOWED
+    } catch (_: Throwable) {
+        try {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) ?: return false
+            val field = AppOpsManager::class.java.getDeclaredField("OP_ACCESS_RESTRICTED_SETTINGS")
+            field.isAccessible = true
+            val opCode = field.getInt(null)
+            val method = appOps.javaClass.getMethod(
+                "checkOpNoThrow",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                String::class.java
+            )
+            val mode = method.invoke(appOps, opCode, context.applicationInfo.uid, context.packageName) as? Int
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Throwable) {
+            false
+        }
     }
 }
 

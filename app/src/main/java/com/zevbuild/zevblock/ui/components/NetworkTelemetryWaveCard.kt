@@ -1,5 +1,6 @@
 package com.zevbuild.zevblock.ui.components
 
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -16,13 +17,17 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -60,9 +65,11 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -90,60 +97,76 @@ fun LiveDnsTelemetryModal(
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 44.dp)
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(colors.background)
-                .border(
-                    BorderStroke(1.dp, colors.border),
-                    RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-                )
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.BottomCenter
         ) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(top = 44.dp)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .background(colors.background)
+                    .border(
+                        BorderStroke(1.dp, colors.border),
+                        RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Live DNS Telemetry",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "Ephemeral session log in RAM • Never written to disk",
-                            fontSize = 12.sp,
-                            color = colors.textMuted
-                        )
-                    }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("close_live_dns_sheet_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close Live DNS Telemetry",
-                            tint = colors.textPrimary
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Live DNS Telemetry",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = "Ephemeral session log in RAM • Never written to disk",
+                                fontSize = 12.sp,
+                                color = colors.textMuted
+                            )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("close_live_dns_sheet_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close Live DNS Telemetry",
+                                tint = colors.textPrimary
+                            )
+                        }
                     }
+
+                    NetworkTelemetryWaveCard(
+                        isVpnRunning = isVpnRunning,
+                        dnsLogs = dnsLogs
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
-
-                NetworkTelemetryWaveCard(
-                    isVpnRunning = isVpnRunning,
-                    dnsLogs = dnsLogs
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
             }
         }
     }
@@ -184,7 +207,20 @@ fun NetworkTelemetryWaveCard(
     val pathFill = remember { Path() }
     val path2 = remember { Path() }
 
-    val wavePhase = if (isVpnRunning) {
+    val context = LocalContext.current
+    val animationsEnabled = remember(context) {
+        try {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) > 0f
+        } catch (_: Throwable) {
+            true
+        }
+    }
+
+    val wavePhase = if (isVpnRunning && animationsEnabled) {
         val infiniteTransition = rememberInfiniteTransition(label = "telemetry_wave")
         val phase by infiniteTransition.animateFloat(
             initialValue = 0f,
@@ -387,6 +423,7 @@ fun NetworkTelemetryWaveCard(
                 ) {
                     val width = size.width
                     val height = size.height
+                    if (width <= 0f || height <= 0f) return@Canvas
                     val midY = height * 0.58f
                     val baseAmp = if (isVpnRunning) height * 0.2f else 2.5f
 
@@ -593,6 +630,7 @@ fun NetworkTelemetryWaveCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Surface(
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { DnsBlockerVpnService.setSessionLogPaused(!isLogPaused) },
                         color = if (isLogPaused) colors.amber.copy(alpha = 0.16f) else colors.card,
@@ -600,8 +638,9 @@ fun NetworkTelemetryWaveCard(
                         border = BorderStroke(1.dp, if (isLogPaused) colors.amber else colors.border)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 imageVector = if (isLogPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
@@ -614,13 +653,16 @@ fun NetworkTelemetryWaveCard(
                                 text = if (isLogPaused) "Resume" else "Pause",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isLogPaused) colors.amberSoftText else colors.textSecondary
+                                color = if (isLogPaused) colors.amberSoftText else colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
                     Surface(
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { DnsBlockerVpnService.clearSessionLogs() },
                         color = colors.card,
@@ -628,8 +670,9 @@ fun NetworkTelemetryWaveCard(
                         border = BorderStroke(1.dp, colors.border)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteSweep,
@@ -638,7 +681,14 @@ fun NetworkTelemetryWaveCard(
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text("Clear", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textSecondary)
+                            Text(
+                                text = "Clear",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -695,6 +745,7 @@ fun NetworkTelemetryWaveCard(
                     Surface(
                         modifier = Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { selectedFilter = index },
                         color = if (isSelected) activeColor.copy(alpha = 0.16f) else colors.background,
@@ -702,14 +753,17 @@ fun NetworkTelemetryWaveCard(
                         border = BorderStroke(1.dp, if (isSelected) activeColor else colors.border)
                     ) {
                         Box(
-                            modifier = Modifier.padding(vertical = 7.dp),
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = title,
                                 fontSize = 11.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) activeColor else colors.textSecondary
+                                color = if (isSelected) activeColor else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -783,7 +837,8 @@ private fun SimpleDnsCounterBox(
                 text = label,
                 fontSize = 11.sp,
                 color = colors.textSecondary,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

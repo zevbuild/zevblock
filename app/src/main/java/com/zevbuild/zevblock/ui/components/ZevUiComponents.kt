@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.Lock
@@ -39,14 +41,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zevbuild.zevblock.core.security.TamperLockManager
@@ -90,7 +97,9 @@ fun ZevStatusBadge(
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -106,10 +115,12 @@ fun SegmentedOtpInput(
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     inputTestTag: String = "segmented_otp_input",
-    accentColor: Color = ZevTheme.colors.teal
+    accentColor: Color = ZevTheme.colors.teal,
+    accessibilityLabel: String = "6-digit partner verification code"
 ) {
     val colors = ZevTheme.colors
     val digitsOnly = value.filter { it.isDigit() }.take(6)
+    var isFocused by remember { mutableStateOf(false) }
 
     BasicTextField(
         value = digitsOnly,
@@ -118,43 +129,58 @@ fun SegmentedOtpInput(
         },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        cursorBrush = SolidColor(accentColor),
+        cursorBrush = SolidColor(Color.Transparent),
         textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
         modifier = modifier
             .fillMaxWidth()
+            .onFocusChanged { isFocused = it.isFocused }
+            .semantics {
+                contentDescription = accessibilityLabel
+            }
             .testTag(inputTestTag),
-        decorationBox = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
-            ) {
-                for (index in 0 until 6) {
-                    val char = digitsOnly.getOrNull(index)
-                    val isFocusedSlot = digitsOnly.length == index
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.background)
-                            .border(
-                                width = if (isFocusedSlot || char != null) 1.5.dp else 1.dp,
-                                color = when {
-                                    isFocusedSlot -> accentColor
-                                    char != null -> colors.green.copy(alpha = 0.65f)
-                                    else -> colors.border
-                                },
-                                shape = RoundedCornerShape(10.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = char?.toString() ?: "•",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            color = if (char != null) colors.textPrimary else colors.textMuted
+        decorationBox = { innerTextField ->
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .alpha(0f)
+                ) {
+                    innerTextField()
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                ) {
+                    for (index in 0 until 6) {
+                        val char = digitsOnly.getOrNull(index)
+                        val isFocusedSlot = isFocused && (
+                            digitsOnly.length == index || (digitsOnly.length == 6 && index == 5)
                         )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.background)
+                                .border(
+                                    width = if (isFocusedSlot || char != null) 1.5.dp else 1.dp,
+                                    color = when {
+                                        isFocusedSlot -> accentColor
+                                        char != null -> colors.green.copy(alpha = 0.65f)
+                                        else -> colors.border
+                                    },
+                                    shape = RoundedCornerShape(10.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = char?.toString() ?: "•",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (char != null) colors.textPrimary else colors.textMuted
+                            )
+                        }
                     }
                 }
             }
@@ -182,6 +208,8 @@ fun PartnerUnlockGateDialog(
     var otpInput by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var lockoutRemainingMs by remember { mutableLongStateOf(tamperLockManager.getLockoutRemainingMs()) }
+    var hasActiveOtherCooldown by remember { mutableStateOf(tamperLockManager.isCooldownActive()) }
+    val activeCooldownPurpose = remember(hasActiveOtherCooldown) { tamperLockManager.getCooldownPurpose() }
     var isCooldownFinishedForPurpose by remember {
         mutableStateOf(
             cooldownPurpose != null &&
@@ -218,7 +246,10 @@ fun PartnerUnlockGateDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = description,
                     fontSize = 13.sp,
@@ -309,30 +340,50 @@ fun PartnerUnlockGateDialog(
                 }
 
                 if (cooldownPurpose != null && onCooldownStarted != null && !isCooldownFinishedForPurpose) {
-                    OutlinedButton(
-                        onClick = {
-                            tamperLockManager.setCooldownPurpose(cooldownPurpose)
-                            tamperLockManager.startCooldown(cooldownDurationMs)
-                            onCooldownStarted()
-                            onDismiss()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.6f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.HourglassBottom,
-                            contentDescription = null,
-                            tint = colors.amberSoftText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Or Start ${formatCooldownBadge(cooldownDurationMs)} Delay",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.amberSoftText
-                        )
+                    if (hasActiveOtherCooldown) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.amber.copy(alpha = 0.12f))
+                                .border(1.dp, colors.amber.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = "An active timed delay (${formatCooldownPurposeLabel(activeCooldownPurpose)}) is already running in the Partner tab. Wait for it to finish or cancel it there before starting a new delay.",
+                                fontSize = 12.sp,
+                                color = colors.amberSoftText
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                tamperLockManager.setCooldownPurpose(cooldownPurpose)
+                                tamperLockManager.startCooldown(cooldownDurationMs)
+                                hasActiveOtherCooldown = true
+                                onCooldownStarted()
+                                onDismiss()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.6f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.HourglassBottom,
+                                contentDescription = null,
+                                tint = colors.amberSoftText,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Or Start ${formatCooldownBadge(cooldownDurationMs)} Delay",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.amberSoftText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -383,4 +434,14 @@ fun formatDurationClock(ms: Long): String {
 private fun formatCooldownBadge(ms: Long): String {
     val hours = ms / 3_600_000L
     return if (hours >= 1L) "${hours}h" else "${(ms / 60_000L).coerceAtLeast(1L)}m"
+}
+
+fun formatCooldownPurposeLabel(purpose: String): String {
+    return when (purpose) {
+        TamperLockManager.COOLDOWN_PURPOSE_UNPAIR -> "Unpair Partner"
+        TamperLockManager.COOLDOWN_PURPOSE_PAUSE_VPN -> "Pause DNS VPN"
+        TamperLockManager.COOLDOWN_PURPOSE_RELEASE_LOCKDOWN -> "Release Hardware Lockdown"
+        TamperLockManager.COOLDOWN_PURPOSE_UNLOCK -> "Settings Unlock"
+        else -> "Timed Unlock"
+    }
 }

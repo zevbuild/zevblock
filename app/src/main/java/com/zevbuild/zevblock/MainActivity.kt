@@ -3,12 +3,12 @@ package com.zevbuild.zevblock
 import android.Manifest
 import android.app.Activity
 import android.content.Context
-import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -23,10 +23,12 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,7 +66,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -73,7 +77,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.zevbuild.zevblock.accessibility.ShieldAccessibilityService
 import com.zevbuild.zevblock.core.accessibility.NsfwContentDetector
 import com.zevbuild.zevblock.core.admin.DeviceAdminManager
+import com.zevbuild.zevblock.core.diagnostics.AppLogger
 import com.zevbuild.zevblock.core.diagnostics.CrashGuardManager
+import com.zevbuild.zevblock.core.diagnostics.LogCategory
 import com.zevbuild.zevblock.core.prefs.ZevBlockPreferences
 import com.zevbuild.zevblock.core.rules.CustomShieldRuleManager
 import com.zevbuild.zevblock.core.security.TamperLockManager
@@ -85,6 +91,7 @@ import com.zevbuild.zevblock.ui.overlay.SecurityWarningOverlayActivity
 import com.zevbuild.zevblock.ui.screens.CustomRulesScreen
 import com.zevbuild.zevblock.ui.screens.DashboardScreen
 import com.zevbuild.zevblock.ui.screens.GuidedSetupSheet
+import com.zevbuild.zevblock.ui.screens.LogViewerScreen
 import com.zevbuild.zevblock.ui.screens.PartnerSetupScreen
 import com.zevbuild.zevblock.ui.screens.SettingsScreen
 import com.zevbuild.zevblock.ui.screens.WelcomePurposeDialog
@@ -106,6 +113,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val launchStartRealtime = SystemClock.elapsedRealtime()
+        AppLogger.init(this)
         CrashGuardManager.install(this)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -144,9 +152,11 @@ fun ShieldGuardApp(
     var showPurposeDisclaimer by remember {
         mutableStateOf(!appPrefs.getBoolean("has_seen_purpose_disclaimer", false))
     }
+    var purposeOpenedFromSettingsOrGuide by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Shield, 1: Rules, 2: Partner, 3: Settings
     var showLiveDnsSheet by remember { mutableStateOf(false) }
     var showGuidedSetup by remember { mutableStateOf(false) }
+    var showDiagnosticLogs by remember { mutableStateOf(false) }
 
     // Partner gate request: (title, description, cooldownPurpose, onAuthorized)
     var partnerGateRequest by remember {
@@ -157,7 +167,8 @@ fun ShieldGuardApp(
     var status by remember { mutableStateOf(deviceAdminManager.getStatus()) }
     var isBatteryExempt by remember { mutableStateOf(checkBatteryOptimizationExempt(context)) }
     var hasNotificationPermission by remember { mutableStateOf(checkNotificationPermissionGranted(context)) }
-    var hasPartnerConfigured by remember { mutableStateOf(tamperLockManager.getPartnerSecret() != null) }
+    var hasPartnerConfigured by remember { mutableStateOf(tamperLockManager.isPartnerConfigured()) }
+    var isPartnerKeyCorrupted by remember { mutableStateOf(tamperLockManager.isPartnerKeyCorrupted()) }
 
     var cooldownRemainingMs by remember { mutableLongStateOf(tamperLockManager.getRemainingCooldownMs()) }
     var isCooldownActive by remember { mutableStateOf(tamperLockManager.isCooldownActive()) }
@@ -166,6 +177,7 @@ fun ShieldGuardApp(
 
     val isVpnRunning by DnsBlockerVpnService.isRunning.collectAsState()
     val isAccessibilityActive by ShieldAccessibilityService.isServiceActive.collectAsState()
+    var isOsAccessibilityEnabled by remember { mutableStateOf(ShieldAccessibilityService.isEnabledInSystemSettings(context)) }
     val safeSearchEnabled by prefs.safeSearchEnabled.collectAsState()
     val recentDnsLogs by DnsBlockerVpnService.recentLogs.collectAsState()
     val recentAccessibilityLogs by ShieldAccessibilityService.recentEvents.collectAsState()
@@ -181,7 +193,7 @@ fun ShieldGuardApp(
     }
 
     val statsManager = remember {
-        ProtectionStatsManager(
+        ProtectionStatsManager.getInstance(
             context = context,
             tamperLockManager = tamperLockManager
         )
@@ -192,16 +204,19 @@ fun ShieldGuardApp(
             status = deviceAdminManager.getStatus()
             isBatteryExempt = checkBatteryOptimizationExempt(context)
             hasNotificationPermission = checkNotificationPermissionGranted(context)
-            hasPartnerConfigured = tamperLockManager.getPartnerSecret() != null
+            hasPartnerConfigured = tamperLockManager.isPartnerConfigured()
+            isPartnerKeyCorrupted = tamperLockManager.isPartnerKeyCorrupted()
             cooldownRemainingMs = tamperLockManager.getRemainingCooldownMs()
             isCooldownActive = tamperLockManager.isCooldownActive()
             isBypassActive = tamperLockManager.isBypassActive()
             bypassRemainingMs = tamperLockManager.getRemainingBypassMs()
             ruleCount = DnsBlockerVpnService.blocklistMatcher.getRuleCount()
+            val syncedA11y = ShieldAccessibilityService.syncServiceState(context)
+            isOsAccessibilityEnabled = ShieldAccessibilityService.isEnabledInSystemSettings(context)
             if (DnsBlockerVpnService.isRunning.value) {
                 prefs.setVpnExpectedActive(true)
             }
-            if (ShieldAccessibilityService.isServiceActive.value) {
+            if (syncedA11y && isOsAccessibilityEnabled) {
                 prefs.setAccessibilityExpectedActive(true)
             }
             statsManager.refreshStats()
@@ -285,6 +300,7 @@ fun ShieldGuardApp(
     fun stopVpnAuthorized() {
         prefs.setVpnExpectedActive(false)
         DnsBlockerVpnService.stop(context)
+        AppLogger.i(LogCategory.UI, "MainActivity", "User authorized VPN pause")
         Toast.makeText(context, "DNS Sinkhole paused", Toast.LENGTH_SHORT).show()
     }
 
@@ -323,10 +339,13 @@ fun ShieldGuardApp(
 
     if (showPurposeDisclaimer) {
         WelcomePurposeDialog(
+            isMandatoryOnboarding = !purposeOpenedFromSettingsOrGuide,
             onDismiss = {
                 appPrefs.edit().putBoolean("has_seen_purpose_disclaimer", true).apply()
+                val reopened = purposeOpenedFromSettingsOrGuide
+                purposeOpenedFromSettingsOrGuide = false
                 showPurposeDisclaimer = false
-                if ((!isVpnRunning || !isAccessibilityActive) && !prefs.hasCompletedOnboarding.value) {
+                if (!reopened && (!isVpnRunning || !isAccessibilityActive) && !prefs.hasCompletedOnboarding.value) {
                     showGuidedSetup = true
                 }
             }
@@ -356,7 +375,10 @@ fun ShieldGuardApp(
             onLaunchVpnPrepare = { startVpnInternal() },
             onActivateDeviceAdmin = { requestStandardDeviceAdmin(context, deviceAdminManager) },
             onNavigateToPartnerLock = { selectedTab = 2 },
-            onViewPurposeMission = { showPurposeDisclaimer = true },
+            onViewPurposeMission = {
+                purposeOpenedFromSettingsOrGuide = true
+                showPurposeDisclaimer = true
+            },
             onFinish = {
                 prefs.setOnboardingCompleted(true)
                 showGuidedSetup = false
@@ -394,8 +416,17 @@ fun ShieldGuardApp(
         )
     }
 
-    val isRecoveryNeeded = (prefs.isVpnExpectedActive() && !isVpnRunning) ||
-        (prefs.isAccessibilityExpectedActive() && !isAccessibilityActive)
+    if (showDiagnosticLogs) {
+        BackHandler { showDiagnosticLogs = false }
+        LogViewerScreen(onBack = { showDiagnosticLogs = false })
+        return
+    }
+
+    var recoveryDismissedThisSession by remember { mutableStateOf(false) }
+    val isRecoveryNeeded = !recoveryDismissedThisSession && (
+        (prefs.isVpnExpectedActive() && !isVpnRunning) ||
+            (prefs.isAccessibilityExpectedActive() && !isAccessibilityActive)
+        )
 
     Scaffold(
         modifier = Modifier
@@ -418,7 +449,9 @@ fun ShieldGuardApp(
                                 text = "ZevBlock",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 17.sp,
-                                color = colors.textPrimary
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = when (selectedTab) {
@@ -428,41 +461,52 @@ fun ShieldGuardApp(
                                     else -> "Health, Guards & Privacy"
                                 },
                                 fontSize = 11.sp,
-                                color = colors.teal
+                                color = colors.teal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 },
                 actions = {
-                    androidx.compose.material3.Surface(
-                        onClick = { showLiveDnsSheet = true },
-                        shape = RoundedCornerShape(10.dp),
-                        color = (if (isVpnRunning) colors.green else colors.textMuted).copy(alpha = 0.14f),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            (if (isVpnRunning) colors.green else colors.border).copy(alpha = 0.6f)
-                        ),
+                    Box(
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .padding(end = 2.dp)
-                            .testTag("topbar_live_dns_button")
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button) { showLiveDnsSheet = true }
+                            .testTag("topbar_live_dns_button"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        androidx.compose.material3.Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = (if (isVpnRunning) colors.green else colors.textMuted).copy(alpha = 0.14f),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                (if (isVpnRunning) colors.green else colors.border).copy(alpha = 0.6f)
+                            )
                         ) {
-                            com.zevbuild.zevblock.ui.components.RadarPulseDot(
-                                active = isVpnRunning,
-                                activeColor = colors.green,
-                                inactiveColor = colors.textMuted,
-                                size = 6.dp
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Live DNS",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isVpnRunning) colors.green else colors.textSecondary
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                com.zevbuild.zevblock.ui.components.RadarPulseDot(
+                                    active = isVpnRunning,
+                                    activeColor = colors.green,
+                                    inactiveColor = colors.textMuted,
+                                    size = 6.dp
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Live DNS",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isVpnRunning) colors.green else colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                     IconButton(
@@ -490,7 +534,7 @@ fun ShieldGuardApp(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
                     icon = { Icon(Icons.Default.Shield, contentDescription = "Shield") },
-                    label = { Text("Shield", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("Shield", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("nav_tab_shield"),
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = colors.greenBtnFg,
@@ -505,7 +549,7 @@ fun ShieldGuardApp(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
                     icon = { Icon(Icons.Default.Tune, contentDescription = "Rules") },
-                    label = { Text("Rules", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("Rules", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("nav_tab_rules"),
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = colors.tealBtnFg,
@@ -520,7 +564,7 @@ fun ShieldGuardApp(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
                     icon = { Icon(Icons.Default.QrCode2, contentDescription = "Partner") },
-                    label = { Text("Partner", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("Partner", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("nav_tab_partner"),
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = colors.tealBtnFg,
@@ -535,7 +579,7 @@ fun ShieldGuardApp(
                     selected = selectedTab == 3,
                     onClick = { selectedTab = 3 },
                     icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("Settings", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("nav_tab_settings"),
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = colors.tealBtnFg,
@@ -592,6 +636,7 @@ fun ShieldGuardApp(
                         isBypassActive = isBypassActive,
                         bypassRemainingMs = bypassRemainingMs,
                         isRecoveryNeeded = isRecoveryNeeded,
+                        isAccessibilityEnabledInOs = isOsAccessibilityEnabled,
                         ruleCount = ruleCount,
                         dnsLogs = recentDnsLogs,
                         accessibilityLogs = recentAccessibilityLogs,
@@ -627,6 +672,12 @@ fun ShieldGuardApp(
                             tamperLockManager.cancelTemporaryBypass()
                             isBypassActive = false
                             bypassRemainingMs = 0L
+                        },
+                        onDismissRecovery = {
+                            if (!isVpnRunning) prefs.setVpnExpectedActive(false)
+                            if (!isAccessibilityActive) prefs.setAccessibilityExpectedActive(false)
+                            recoveryDismissedThisSession = true
+                            refreshAll()
                         }
                     )
 
@@ -634,7 +685,10 @@ fun ShieldGuardApp(
                         ruleManager = customRuleManager,
                         tamperLockManager = tamperLockManager,
                         hasPartnerConfigured = hasPartnerConfigured,
-                        onNavigateToPartnerSetup = { selectedTab = 2 }
+                        onNavigateToPartnerSetup = { selectedTab = 2 },
+                        onRulesChanged = {
+                            ruleCount = DnsBlockerVpnService.blocklistMatcher.getRuleCount()
+                        }
                     )
 
                     2 -> PartnerSetupScreen(
@@ -643,11 +697,17 @@ fun ShieldGuardApp(
                         cooldownRemainingMs = cooldownRemainingMs,
                         isBypassActive = isBypassActive,
                         bypassRemainingMs = bypassRemainingMs,
+                        hasPartnerConfigured = hasPartnerConfigured,
+                        isPartnerKeyCorrupted = isPartnerKeyCorrupted,
                         onStartCooldown = { ms, purpose ->
-                            tamperLockManager.setCooldownPurpose(purpose)
-                            tamperLockManager.startCooldown(ms)
-                            isCooldownActive = true
-                            cooldownRemainingMs = ms
+                            if (!tamperLockManager.isCooldownActive()) {
+                                tamperLockManager.setCooldownPurpose(purpose)
+                                tamperLockManager.startCooldown(ms)
+                                isCooldownActive = true
+                                cooldownRemainingMs = ms
+                            } else {
+                                Toast.makeText(context, "A timed delay is already active.", Toast.LENGTH_SHORT).show()
+                            }
                         },
                         onCancelCooldown = {
                             tamperLockManager.cancelCooldown()
@@ -655,6 +715,23 @@ fun ShieldGuardApp(
                             cooldownRemainingMs = 0L
                         },
                         onCompleteCooldownUnpair = {
+                            refreshAll()
+                        },
+                        onCompleteCooldownAction = { purpose ->
+                            when (purpose) {
+                                TamperLockManager.COOLDOWN_PURPOSE_PAUSE_VPN -> stopVpnAuthorized()
+                                TamperLockManager.COOLDOWN_PURPOSE_RELEASE_LOCKDOWN -> {
+                                    val ok = deviceAdminManager.releaseAntiBypassLockdown()
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "Lockdown released" else "Not permitted",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                TamperLockManager.COOLDOWN_PURPOSE_UNLOCK -> {
+                                    Toast.makeText(context, "Settings unlock delay completed.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
                             refreshAll()
                         },
                         onStartBypass = { ms ->
@@ -681,7 +758,10 @@ fun ShieldGuardApp(
                         isBatteryExempt = isBatteryExempt,
                         hasNotificationPermission = hasNotificationPermission,
                         hasPartnerConfigured = hasPartnerConfigured,
+                        isBypassActive = isBypassActive,
+                        bypassRemainingMs = bypassRemainingMs,
                         onOpenGuidedSetup = { showGuidedSetup = true },
+                        onOpenDiagnosticLogs = { showDiagnosticLogs = true },
                         onTestOverlay = {
                             SecurityWarningOverlayActivity.show(
                                 context,
@@ -692,13 +772,20 @@ fun ShieldGuardApp(
                                 streakDays = statsManager.streakDays.value
                             )
                         },
-                        onViewPurposeMission = { showPurposeDisclaimer = true },
+                        onViewPurposeMission = {
+                            purposeOpenedFromSettingsOrGuide = true
+                            showPurposeDisclaimer = true
+                        },
                         onStartTestCooldown = {
-                            tamperLockManager.setCooldownPurpose(TamperLockManager.COOLDOWN_PURPOSE_UNLOCK)
-                            tamperLockManager.startCooldown(60_000L)
-                            isCooldownActive = true
-                            cooldownRemainingMs = 60_000L
-                            Toast.makeText(context, "1-minute test cooldown started in Partner tab", Toast.LENGTH_SHORT).show()
+                            if (tamperLockManager.isCooldownActive()) {
+                                Toast.makeText(context, "Another cooldown is already active in Partner tab.", Toast.LENGTH_LONG).show()
+                            } else {
+                                tamperLockManager.setCooldownPurpose(TamperLockManager.COOLDOWN_PURPOSE_UNLOCK)
+                                tamperLockManager.startCooldown(60_000L)
+                                isCooldownActive = true
+                                cooldownRemainingMs = 60_000L
+                                Toast.makeText(context, "1-minute test cooldown started in Partner tab", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     )
                 }

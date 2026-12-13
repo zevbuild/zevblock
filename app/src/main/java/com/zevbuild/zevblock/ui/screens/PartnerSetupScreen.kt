@@ -12,11 +12,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,12 +58,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zevbuild.zevblock.core.security.TamperLockManager
 import com.zevbuild.zevblock.ui.components.PartnerUnlockGateDialog
 import com.zevbuild.zevblock.ui.components.SegmentedOtpInput
 import com.zevbuild.zevblock.ui.components.ZevStatusBadge
+import com.zevbuild.zevblock.ui.components.formatCooldownPurposeLabel
 import com.zevbuild.zevblock.ui.components.formatDurationClock
 import com.zevbuild.zevblock.ui.qr.QrCodeView
 import com.zevbuild.zevblock.ui.theme.ZevTheme
@@ -84,9 +88,12 @@ fun PartnerSetupScreen(
     onStartCooldown: (Long, String) -> Unit,
     onCancelCooldown: () -> Unit,
     onCompleteCooldownUnpair: () -> Unit = {},
+    onCompleteCooldownAction: (String) -> Unit = {},
     onStartBypass: (Long) -> Unit = {},
     onCancelBypass: () -> Unit = {},
-    onPartnerStateChanged: () -> Unit = {}
+    onPartnerStateChanged: () -> Unit = {},
+    hasPartnerConfigured: Boolean = tamperLockManager.isPartnerConfigured(),
+    isPartnerKeyCorrupted: Boolean = tamperLockManager.isPartnerKeyCorrupted()
 ) {
     val context = LocalContext.current
     val colors = ZevTheme.colors
@@ -95,6 +102,8 @@ fun PartnerSetupScreen(
     var partnerSecret by remember { mutableStateOf(tamperLockManager.getPartnerSecret()) }
     var totpUri by remember { mutableStateOf(tamperLockManager.getPartnerTotpUri()) }
     var isPairingConfirmed by remember { mutableStateOf(tamperLockManager.isPairingConfirmed()) }
+    var isPartnerPairedState by remember(hasPartnerConfigured) { mutableStateOf(hasPartnerConfigured) }
+    var isKeyCorruptedState by remember(isPartnerKeyCorrupted) { mutableStateOf(isPartnerKeyCorrupted) }
     var isVaultTemporarilyRevealed by remember { mutableStateOf(false) }
 
     var verificationInput by remember { mutableStateOf("") }
@@ -113,6 +122,8 @@ fun PartnerSetupScreen(
         partnerSecret = tamperLockManager.getPartnerSecret()
         totpUri = tamperLockManager.getPartnerTotpUri()
         isPairingConfirmed = tamperLockManager.isPairingConfirmed()
+        isPartnerPairedState = tamperLockManager.isPartnerConfigured()
+        isKeyCorruptedState = tamperLockManager.isPartnerKeyCorrupted()
         lockoutRemainingMs = tamperLockManager.getLockoutRemainingMs()
         onPartnerStateChanged()
     }
@@ -131,7 +142,8 @@ fun PartnerSetupScreen(
                 refreshSecretState()
             },
             onCooldownStarted = {
-                onStartCooldown(TamperLockManager.COOLDOWN_24_HOURS_MS, TamperLockManager.COOLDOWN_PURPOSE_UNPAIR)
+                showRevealVaultGate = false
+                onPartnerStateChanged()
             }
         )
     }
@@ -241,6 +253,25 @@ fun PartnerSetupScreen(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Reveal Key or Unpair (Requires Partner)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.teal)
                     }
+                } else if (isKeyCorruptedState) {
+                    // FAIL-CLOSED STATE: Partner secret exists on disk but Keystore decryption failed
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = colors.red, modifier = Modifier.size(44.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Partner Lock Active (Keystore Unavailable)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = colors.red,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "An encrypted partner key exists on this device, but Android Keystore could not decrypt it. All partner locks remain engaged. Use the 24-hour Emergency Timed Delay below if you need to unpair.",
+                        fontSize = 12.sp,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 18.sp
+                    )
                 } else if (partnerSecret != null && totpUri != null) {
                     // PAIRING OR TEMPORARILY REVEALED STATE
                     Row(
@@ -252,14 +283,19 @@ fun PartnerSetupScreen(
                             text = if (isVaultTemporarilyRevealed) "Partner Key Unlocked" else "Step 1: Share Key With Partner",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                         if (isVaultTemporarilyRevealed) {
+                            Spacer(modifier = Modifier.width(8.dp))
                             OutlinedButton(
                                 onClick = { isVaultTemporarilyRevealed = false },
-                                shape = RoundedCornerShape(8.dp)
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Text("Hide Key", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.green)
+                                Text("Hide Key", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.green, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -519,11 +555,22 @@ fun PartnerSetupScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(Icons.Default.LockOpen, contentDescription = null, tint = if (isBypassActive) colors.amberSoftText else colors.teal, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Temporary Bypass Window", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(
+                            text = "Temporary Bypass Window",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     ZevStatusBadge(
                         label = if (isBypassActive) "ACTIVE" else "PARTNER AUTH",
                         color = if (isBypassActive) colors.amber else colors.teal
@@ -583,7 +630,10 @@ fun PartnerSetupScreen(
                             val isSelected = selectedDurationMs == ms
                             OutlinedButton(
                                 onClick = { selectedDurationMs = ms },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = if (isSelected) colors.teal.copy(alpha = 0.16f) else colors.background
@@ -594,7 +644,10 @@ fun PartnerSetupScreen(
                                     text = label,
                                     fontSize = 12.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected) colors.teal else colors.textSecondary
+                                    color = if (isSelected) colors.teal else colors.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -614,6 +667,8 @@ fun PartnerSetupScreen(
                             val ok = tamperLockManager.activateBypassWithTotp(bypassTotpInput, selectedDurationMs)
                             lockoutRemainingMs = tamperLockManager.getLockoutRemainingMs()
                             if (ok) {
+                                isVaultTemporarilyRevealed = false
+                                refreshSecretState()
                                 onStartBypass(selectedDurationMs)
                                 bypassTotpInput = ""
                                 Toast.makeText(context, "Temporary Bypass Activated", Toast.LENGTH_SHORT).show()
@@ -641,8 +696,10 @@ fun PartnerSetupScreen(
         }
 
         // 4. Emergency Monotonic Cooldown Delay Card (real unlock targets only)
-        val isCooldownFinished = tamperLockManager.isCooldownFinished()
+        val isPartnerPaired = isPartnerPairedState
+        val isCooldownFinished = isPartnerPaired && tamperLockManager.isCooldownFinished()
         val cooldownPurpose = tamperLockManager.getCooldownPurpose()
+        val cooldownPurposeLabel = formatCooldownPurposeLabel(cooldownPurpose)
 
         Card(
             modifier = Modifier
@@ -658,11 +715,22 @@ fun PartnerSetupScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Icon(Icons.Default.HourglassBottom, contentDescription = null, tint = colors.amberSoftText, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Emergency Timed Delay", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text(
+                            text = "Emergency Timed Delay",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     ZevStatusBadge(
                         label = when {
                             isCooldownFinished -> "READY"
@@ -697,7 +765,7 @@ fun PartnerSetupScreen(
                                 fontFamily = FontFamily.Monospace,
                                 color = colors.amberSoftText
                             )
-                            Text("Purpose: $cooldownPurpose", fontSize = 11.sp, color = colors.textMuted)
+                            Text("Purpose: $cooldownPurposeLabel", fontSize = 11.sp, color = colors.textMuted)
                         }
                     }
                     OutlinedButton(
@@ -716,17 +784,29 @@ fun PartnerSetupScreen(
                                     tamperLockManager.clearPartnerSecret()
                                     refreshSecretState()
                                     onCompleteCooldownUnpair()
+                                } else {
+                                    onCompleteCooldownAction(cooldownPurpose)
+                                    refreshSecretState()
                                 }
-                                Toast.makeText(context, "Completed delayed unlock", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Completed: $cooldownPurposeLabel", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = colors.greenBtn),
                         shape = RoundedCornerShape(10.dp)
                     ) {
-                        Text("Confirm Completed Unlock ($cooldownPurpose)", color = colors.greenBtnFg, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(
+                            text = "Confirm $cooldownPurposeLabel",
+                            color = colors.greenBtnFg,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                } else if (partnerSecret != null) {
+                } else if (isPartnerPaired) {
                     OutlinedButton(
                         onClick = {
                             onStartCooldown(TamperLockManager.COOLDOWN_24_HOURS_MS, TamperLockManager.COOLDOWN_PURPOSE_UNPAIR)

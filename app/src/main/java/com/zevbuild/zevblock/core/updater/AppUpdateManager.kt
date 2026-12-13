@@ -1,5 +1,6 @@
 package com.zevbuild.zevblock.core.updater
 
+import android.app.ActivityManager
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -9,7 +10,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.zevbuild.zevblock.core.diagnostics.AppLogger
+import com.zevbuild.zevblock.core.diagnostics.LogCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,13 +51,21 @@ sealed class UpdateStatus {
  * with FileProvider URI permissions.
  */
 object AppUpdateManager {
+    private const val TAG = "AppUpdateManager"
     private const val GITHUB_REPO = "zevbuild/zevblock"
     private const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
+
+    private val VERSION_EXTRACT_REGEX = Regex("""\d+(?:\.\d+)*""")
 
     private val _updateStatus = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
     val updateStatus: StateFlow<UpdateStatus> = _updateStatus.asStateFlow()
 
+    @Volatile
     private var activeDownloadId: Long = -1L
+
+    @Volatile
+    private var activeReceiver: BroadcastReceiver? = null
+
     @Volatile
     private var sessionUpdateChecked: Boolean = false
 
@@ -67,20 +79,28 @@ object AppUpdateManager {
      * Checks GitHub Releases API for the latest published release.
      */
     suspend fun checkForUpdate(context: Context): UpdateStatus = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        AppLogger.init(appContext)
         _updateStatus.value = UpdateStatus.Checking
+        AppLogger.i(LogCategory.UPDATER, TAG, "Checking GitHub Releases for updates")
+
+        var connection: HttpURLConnection? = null
         try {
             val url = URL(GITHUB_LATEST_RELEASE_API)
-            val connection = (url.openConnection() as HttpURLConnection).apply {
+            connection = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10000
                 readTimeout = 10000
                 setRequestProperty("User-Agent", "ZevBlock-Android-App")
                 setRequestProperty("Accept", "application/vnd.github.v3+json")
             }
 
-            if (connection.responseCode != 200) {
-                val error = "GitHub API responded with code ${connection.responseCode}"
-                _updateStatus.value = UpdateStatus.Error(error)
-                return@withContext UpdateStatus.Error(error)
+            val responseCode = connection.responseCode
+            if (responseCode != 200) {
+                val error = "GitHub API responded with code $responseCode"
+                AppLogger.w(LogCategory.UPDATER, TAG, error)
+                val status = UpdateStatus.Error(error)
+                _updateStatus.value = status
+                return@withContext status
             }
 
             val responseBody = connection.inputStream.bufferedReader().use { it.readText() }
@@ -113,7 +133,7 @@ object AppUpdateManager {
                 downloadUrl = "https://github.com/$GITHUB_REPO/releases/download/$tagName/ZevBlock-latest.apk"
             }
 
-            val currentVersionName = getInstalledVersionName(context)
+            val currentVersionName = getInstalledVersionName(appContext)
             val hasUpdate = isNewerVersion(currentVersionName, tagName)
 
             val status = if (hasUpdate && downloadUrl.isNotBlank()) {
@@ -126,8 +146,10 @@ object AppUpdateManager {
                     publishedAt = publishedAt,
                     assetSize = apkSize
                 )
+                AppLogger.i(LogCategory.UPDATER, TAG, "Update available: ${release.tagName} (installed=$currentVersionName)")
                 UpdateStatus.UpdateAvailable(release)
             } else {
+                AppLogger.i(LogCategory.UPDATER, TAG, "App is up to date ($currentVersionName)")
                 UpdateStatus.UpToDate
             }
 
@@ -135,8 +157,15 @@ object AppUpdateManager {
             status
         } catch (e: Exception) {
             val error = e.localizedMessage ?: "Network error checking update"
-            _updateStatus.value = UpdateStatus.Error(error)
-            UpdateStatus.Error(error)
+            AppLogger.e(LogCategory.UPDATER, TAG, "Update check failed: $error", e)
+            val status = UpdateStatus.Error(error)
+            _updateStatus.value = status
+            status
+        } finally {
+            try {
+                connection?.disconnect()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -146,9 +175,11 @@ object AppUpdateManager {
     fun isNewerVersion(installed: String, remote: String): Boolean {
         val cleanInstalled = cleanVersion(installed)
         val cleanRemote = cleanVersion(remote)
+        if (cleanRemote.isEmpty()) return false
 
         val installedParts = cleanInstalled.split(".").mapNotNull { it.toIntOrNull() }
         val remoteParts = cleanRemote.split(".").mapNotNull { it.toIntOrNull() }
+        if (remoteParts.isEmpty()) return false
 
         val maxLen = maxOf(installedParts.size, remoteParts.size)
         for (i in 0 until maxLen) {
@@ -160,11 +191,12 @@ object AppUpdateManager {
         return false
     }
 
+    /**
+     * Extracts the numeric dotted version string from tags like:
+     * `"v1.2-stable"` -> `"1.2"`, `"release-1.2"` -> `"1.2"`, `"v2026.12.13.2-rc1"` -> `"2026.12.13.2"`.
+     */
     fun cleanVersion(raw: String): String {
-        return raw.trim()
-            .removePrefix("v")
-            .removePrefix("V")
-            .split("-")[0] // e.g. "1.2-stable" -> "1.2"
+        return VERSION_EXTRACT_REGEX.find(raw.trim())?.value ?: ""
     }
 
     fun getInstalledVersionName(context: Context): String {
@@ -186,28 +218,91 @@ object AppUpdateManager {
             val scheme = parsed.scheme?.lowercase() ?: return false
             scheme == "https" && (
                 host == "github.com" ||
-                host == "api.github.com" ||
-                host == "objects.githubusercontent.com" ||
-                host.endsWith(".github.com") ||
-                host.endsWith(".githubusercontent.com")
-            )
+                    host == "api.github.com" ||
+                    host == "objects.githubusercontent.com" ||
+                    host.endsWith(".github.com") ||
+                    host.endsWith(".githubusercontent.com")
+                )
         } catch (_: Exception) {
             false
         }
     }
 
     /**
+     * Queries DownloadManager for the verified status of [downloadId].
+     */
+    fun queryDownloadResult(downloadManager: DownloadManager, downloadId: Long): Pair<Int, Int> {
+        if (downloadId <= 0L) return Pair(-1, -1)
+        val query = DownloadManager.Query().setFilterById(downloadId)
+        return parseDownloadStatus(downloadManager.query(query))
+    }
+
+    /**
+     * Parses `(COLUMN_STATUS, COLUMN_REASON)` safely from a DownloadManager cursor.
+     */
+    fun parseDownloadStatus(cursor: android.database.Cursor?): Pair<Int, Int> {
+        cursor?.use {
+            if (it.moveToFirst()) {
+                val statusIdx = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                val reasonIdx = it.getColumnIndex(DownloadManager.COLUMN_REASON)
+                val status = if (statusIdx >= 0) it.getInt(statusIdx) else -1
+                val reason = if (reasonIdx >= 0) it.getInt(reasonIdx) else -1
+                return Pair(status, reason)
+            }
+        }
+        return Pair(-1, -1)
+    }
+
+    internal fun getActiveDownloadIdForTest(): Long = activeDownloadId
+
+    /**
+     * Checks whether this app process is currently in the foreground so Android 10+
+     * Background Activity Launch (BAL) restrictions do not silently block installer launch.
+     */
+    fun isAppInForeground(context: Context): Boolean {
+        return try {
+            val appProcessInfo = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(appProcessInfo)
+            appProcessInfo.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+                appProcessInfo.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    @Synchronized
+    private fun unregisterActiveReceiver(appContext: Context) {
+        activeReceiver?.let { prev ->
+            try {
+                appContext.unregisterReceiver(prev)
+            } catch (_: IllegalArgumentException) {
+            } catch (_: Exception) {
+            }
+            activeReceiver = null
+        }
+    }
+
+    /**
      * Downloads the APK file using Android's DownloadManager.
      */
+    @Synchronized
     fun downloadApk(context: Context, release: AppReleaseInfo) {
+        val appContext = context.applicationContext
+        AppLogger.init(appContext)
+
         if (!isValidDownloadUrl(release.downloadUrl)) {
+            AppLogger.w(LogCategory.UPDATER, TAG, "Rejected untrusted update download URL")
             _updateStatus.value = UpdateStatus.Error("Untrusted update download URL rejected for security.")
             return
         }
 
-        val appContext = context.applicationContext
         val downloadManager = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            ?: return
+            ?: run {
+                _updateStatus.value = UpdateStatus.Error("DownloadManager unavailable")
+                return
+            }
+
+        unregisterActiveReceiver(appContext)
 
         val safeTag = release.tagName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val fileName = "ZevBlock-$safeTag.apk"
@@ -227,26 +322,47 @@ object AppUpdateManager {
         }
 
         _updateStatus.value = UpdateStatus.Downloading(0)
-        activeDownloadId = downloadManager.enqueue(request)
+        val downloadId = downloadManager.enqueue(request)
+        activeDownloadId = downloadId
+        AppLogger.i(LogCategory.UPDATER, TAG, "Enqueued APK download id=$downloadId for ${release.tagName}")
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(recvContext: Context, intent: Intent) {
                 val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
-                if (id == activeDownloadId) {
-                    _updateStatus.value = UpdateStatus.ReadyToInstall(destination)
-                    installApk(appContext, destination)
-                    try {
-                        appContext.unregisterReceiver(this)
-                    } catch (_: Exception) {}
+                if (id <= 0L || id != activeDownloadId) return
+
+                try {
+                    val (status, reason) = queryDownloadResult(downloadManager, id)
+                    if (status == DownloadManager.STATUS_SUCCESSFUL &&
+                        destination.exists() &&
+                        destination.length() > 0L
+                    ) {
+                        AppLogger.i(LogCategory.UPDATER, TAG, "APK download verified (size=${destination.length()}B)")
+                        _updateStatus.value = UpdateStatus.ReadyToInstall(destination)
+                        if (isAppInForeground(appContext)) {
+                            installApk(appContext, destination)
+                        } else {
+                            AppLogger.i(LogCategory.UPDATER, TAG, "App backgrounded; deferring installer launch to ReadyToInstall UI")
+                        }
+                    } else {
+                        if (destination.exists()) {
+                            destination.delete()
+                        }
+                        AppLogger.e(LogCategory.UPDATER, TAG, "APK download failed (status=$status, reason=$reason)")
+                        _updateStatus.value = UpdateStatus.Error("Update download failed (status=$status, reason=$reason)")
+                    }
+                } finally {
+                    unregisterActiveReceiver(appContext)
                 }
             }
         }
 
-        androidx.core.content.ContextCompat.registerReceiver(
+        activeReceiver = receiver
+        ContextCompat.registerReceiver(
             appContext,
             receiver,
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-            androidx.core.content.ContextCompat.RECEIVER_EXPORTED
+            ContextCompat.RECEIVER_EXPORTED
         )
     }
 
@@ -254,7 +370,9 @@ object AppUpdateManager {
      * Prompts the Android Package Installer to install the downloaded APK.
      */
     fun installApk(context: Context, apkFile: File) {
-        if (!apkFile.exists()) {
+        val appContext = context.applicationContext
+        AppLogger.init(appContext)
+        if (!apkFile.exists() || apkFile.length() <= 0L) {
             _updateStatus.value = UpdateStatus.Error("APK file not found")
             return
         }
@@ -265,7 +383,13 @@ object AppUpdateManager {
                     data = Uri.parse("package:${context.packageName}")
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(grantIntent)
+                try {
+                    context.startActivity(grantIntent)
+                    AppLogger.i(LogCategory.UPDATER, TAG, "Requested install-unknown-apps permission")
+                } catch (e: Exception) {
+                    AppLogger.e(LogCategory.UPDATER, TAG, "Failed launching unknown-apps permission settings", e)
+                    _updateStatus.value = UpdateStatus.Error("Cannot open install permission settings: ${e.message}")
+                }
                 return
             }
         }
@@ -283,7 +407,9 @@ object AppUpdateManager {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(installIntent)
+            AppLogger.i(LogCategory.UPDATER, TAG, "Launched Android package installer")
         } catch (e: Exception) {
+            AppLogger.e(LogCategory.UPDATER, TAG, "Failed launching package installer", e)
             _updateStatus.value = UpdateStatus.Error("Failed to launch installer: ${e.message}")
         }
     }

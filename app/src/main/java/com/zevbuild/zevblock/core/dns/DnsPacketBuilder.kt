@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
 object DnsPacketBuilder {
 
     private const val DEFAULT_TTL = 300 // 5 minutes
+    private val fragmentIdGenerator = java.util.concurrent.atomic.AtomicInteger(1)
 
     /**
      * Builds a synthesized DNS A record response.
@@ -52,7 +53,34 @@ object DnsPacketBuilder {
     }
 
     /**
-     * Builds a sinkhole response: either 0.0.0.0 (or ::) or NXDOMAIN.
+     * Builds a synthesized DNS CNAME + A record response (2 Answer RRs) so stub resolvers
+     * immediately receive the resolved IPv4 address alongside the canonical SafeSearch name.
+     */
+    fun buildCnameWithAResponse(
+        query: ParsedDnsQuery,
+        cnameTarget: String,
+        ipv4Address: String,
+        ttl: Int = DEFAULT_TTL
+    ): ByteArray {
+        val ipBytes = InetAddress.getByName(ipv4Address).address
+        return buildCnamePlusAddressResponse(query, cnameTarget, DnsRecordType.A, ipBytes, ttl)
+    }
+
+    /**
+     * Builds a synthesized DNS CNAME + AAAA record response (2 Answer RRs).
+     */
+    fun buildCnameWithAaaaResponse(
+        query: ParsedDnsQuery,
+        cnameTarget: String,
+        ipv6Address: String,
+        ttl: Int = DEFAULT_TTL
+    ): ByteArray {
+        val ipBytes = InetAddress.getByName(ipv6Address).address
+        return buildCnamePlusAddressResponse(query, cnameTarget, DnsRecordType.AAAA, ipBytes, ttl)
+    }
+
+    /**
+     * Builds a sinkhole response: 0.0.0.0 for A, :: for AAAA, NODATA for other types, or NXDOMAIN.
      */
     fun buildSinkholeResponse(
         query: ParsedDnsQuery,
@@ -63,38 +91,54 @@ object DnsPacketBuilder {
             return buildNxDomainResponse(query)
         }
 
-        return if (query.question.qType == DnsRecordType.AAAA) {
-            buildAaaaResponse(query, "::", ttl = 60)
-        } else {
-            buildAResponse(query, blockedIp, ttl = 60)
+        return when (query.question.qType) {
+            DnsRecordType.A -> buildAResponse(query, blockedIp, ttl = 60)
+            DnsRecordType.AAAA -> buildAaaaResponse(query, "::", ttl = 60)
+            else -> buildNoDataResponse(query)
         }
+    }
+
+    /**
+     * Builds a NOERROR (RCODE = 0) NODATA (ANCOUNT = 0) response.
+     */
+    fun buildNoDataResponse(query: ParsedDnsQuery): ByteArray {
+        return buildEmptyResponse(query = query, flagsHighBase = 0x84, flagsLow = 0x80)
+    }
+
+    /**
+     * Builds a SERVFAIL (RCODE = 2) response when all upstream resolvers fail or time out.
+     */
+    fun buildServFailResponse(query: ParsedDnsQuery): ByteArray {
+        return buildEmptyResponse(query = query, flagsHighBase = 0x80, flagsLow = 0x82)
     }
 
     /**
      * Builds an NXDOMAIN (RCODE = 3) response.
      */
     fun buildNxDomainResponse(query: ParsedDnsQuery): ByteArray {
+        // QR=1 (Response), AA=1, RA=1, RD copied, RCODE=3 (NXDOMAIN)
+        return buildEmptyResponse(query = query, flagsHighBase = 0x84, flagsLow = 0x83)
+    }
+
+    private fun buildEmptyResponse(
+        query: ParsedDnsQuery,
+        flagsHighBase: Int,
+        flagsLow: Int
+    ): ByteArray {
         val out = ByteArrayOutputStream()
 
-        // 1. Transaction ID
         out.write((query.id shr 8) and 0xFF)
         out.write(query.id and 0xFF)
 
-        // 2. Flags: QR=1 (Response), AA=1, RA=1, RD copied, RCODE=3 (NXDOMAIN)
-        // Binary: 1 0000 1 0 0 | 1 000 0011 -> 0x85 0x83
         val flagRd = if (query.isRecursionDesired) 0x01 else 0x00
-        val flagsHigh = 0x81 or (flagRd and 0x01)
-        val flagsLow = 0x83 // RA=1, RCODE=3 (NXDOMAIN)
-        out.write(flagsHigh)
+        out.write(flagsHighBase or flagRd)
         out.write(flagsLow)
 
-        // 3. QDCOUNT = 1, ANCOUNT = 0, NSCOUNT = 0, ARCOUNT = 0
         out.write(0x00); out.write(0x01) // QDCOUNT = 1
         out.write(0x00); out.write(0x00) // ANCOUNT = 0
         out.write(0x00); out.write(0x00) // NSCOUNT = 0
         out.write(0x00); out.write(0x00) // ARCOUNT = 0
 
-        // 4. Question Section (copy directly from raw query payload after 12-byte header)
         val questionLen = (query.questionEndOffset - 12).coerceAtLeast(0)
         if (questionLen > 0 && query.rawQueryBytes.size >= query.questionEndOffset) {
             out.write(query.rawQueryBytes, 12, questionLen)
@@ -120,7 +164,7 @@ object DnsPacketBuilder {
 
         // 2. Flags: QR=1, AA=1, RA=1, RD copied, RCODE=0 (No Error)
         val flagRd = if (query.isRecursionDesired) 0x01 else 0x00
-        val flagsHigh = 0x85 or flagRd
+        val flagsHigh = 0x84 or flagRd
         val flagsLow = 0x80 // RA=1, RCODE=0
         out.write(flagsHigh)
         out.write(flagsLow)
@@ -166,6 +210,65 @@ object DnsPacketBuilder {
         return out.toByteArray()
     }
 
+    private fun buildCnamePlusAddressResponse(
+        query: ParsedDnsQuery,
+        cnameTarget: String,
+        addressRecordType: Int,
+        addressBytes: ByteArray,
+        ttl: Int
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        val cnameEncoded = encodeDomainName(cnameTarget)
+
+        // 1. Transaction ID
+        out.write((query.id shr 8) and 0xFF)
+        out.write(query.id and 0xFF)
+
+        // 2. Flags: QR=1, AA=1, RA=1, RD copied, RCODE=0 (No Error)
+        val flagRd = if (query.isRecursionDesired) 0x01 else 0x00
+        out.write(0x84 or flagRd)
+        out.write(0x80)
+
+        // 3. QDCOUNT = 1, ANCOUNT = 2, NSCOUNT = 0, ARCOUNT = 0
+        out.write(0x00); out.write(0x01)
+        out.write(0x00); out.write(0x02)
+        out.write(0x00); out.write(0x00)
+        out.write(0x00); out.write(0x00)
+
+        // 4. Question Section
+        val questionBytesLength = (query.questionEndOffset - 12).coerceAtLeast(0)
+        if (questionBytesLength > 0 && query.rawQueryBytes.size >= query.questionEndOffset) {
+            out.write(query.rawQueryBytes, 12, questionBytesLength)
+        }
+
+        // 5. Answer 1: CNAME (Name = pointer 0xC00C to Question QNAME)
+        out.write(0xC0); out.write(0x0C)
+        out.write((DnsRecordType.CNAME shr 8) and 0xFF); out.write(DnsRecordType.CNAME and 0xFF)
+        out.write(0x00); out.write(0x01) // IN
+        out.write((ttl shr 24) and 0xFF); out.write((ttl shr 16) and 0xFF)
+        out.write((ttl shr 8) and 0xFF); out.write(ttl and 0xFF)
+        out.write((cnameEncoded.size shr 8) and 0xFF); out.write(cnameEncoded.size and 0xFF)
+        val cnameRdataOffset = out.size()
+        out.write(cnameEncoded)
+
+        // 6. Answer 2: A/AAAA for cnameTarget
+        if (cnameRdataOffset <= 0x3FFF) {
+            val ptr = 0xC000 or cnameRdataOffset
+            out.write((ptr shr 8) and 0xFF)
+            out.write(ptr and 0xFF)
+        } else {
+            out.write(cnameEncoded)
+        }
+        out.write((addressRecordType shr 8) and 0xFF); out.write(addressRecordType and 0xFF)
+        out.write(0x00); out.write(0x01) // IN
+        out.write((ttl shr 24) and 0xFF); out.write((ttl shr 16) and 0xFF)
+        out.write((ttl shr 8) and 0xFF); out.write(ttl and 0xFF)
+        out.write((addressBytes.size shr 8) and 0xFF); out.write(addressBytes.size and 0xFF)
+        out.write(addressBytes)
+
+        return out.toByteArray()
+    }
+
     /**
      * Encodes a domain name string into RFC 1035 label format.
      */
@@ -179,6 +282,103 @@ object DnsPacketBuilder {
         }
         out.write(0) // Root null terminator
         return out.toByteArray()
+    }
+
+    /**
+     * Wraps a DNS response payload into one or more IP/UDP packets bounded by [mtu]
+     * (fragmenting large EDNS0 responses so the TUN interface never drops them with EMSGSIZE).
+     */
+    fun wrapDnsResponsePacketsInUdpIp(
+        incomingPacket: IpUdpPacket,
+        dnsResponsePayload: ByteArray,
+        mtu: Int = 1500
+    ): List<ByteArray> {
+        val fullPacket = wrapDnsResponseInUdpIp(incomingPacket, dnsResponsePayload)
+        if (fullPacket.size <= mtu || mtu < 128) {
+            return listOf(fullPacket)
+        }
+        return if (incomingPacket.isIpv6) {
+            fragmentIpv6Packet(fullPacket, mtu)
+        } else {
+            fragmentIpv4Packet(fullPacket, mtu)
+        }
+    }
+
+    private fun fragmentIpv4Packet(fullPacket: ByteArray, mtu: Int): List<ByteArray> {
+        val ipHeaderLen = 20
+        val totalPayloadLen = fullPacket.size - ipHeaderLen
+        if (totalPayloadLen <= 0) return listOf(fullPacket)
+
+        val maxFragPayload = ((mtu - ipHeaderLen) / 8) * 8
+        if (maxFragPayload < 8) return listOf(fullPacket)
+
+        val packetId = (fragmentIdGenerator.getAndIncrement() and 0xFFFF).let { if (it == 0) 1 else it }
+        val fragments = ArrayList<ByteArray>((totalPayloadLen + maxFragPayload - 1) / maxFragPayload)
+        var offset = 0
+
+        while (offset < totalPayloadLen) {
+            val chunkLen = minOf(maxFragPayload, totalPayloadLen - offset)
+            val moreFragments = offset + chunkLen < totalPayloadLen
+            val fragTotalLen = ipHeaderLen + chunkLen
+            val fragPacket = ByteArray(fragTotalLen)
+
+            // Copy base 20-byte IPv4 header
+            System.arraycopy(fullPacket, 0, fragPacket, 0, ipHeaderLen)
+            val bb = ByteBuffer.wrap(fragPacket)
+            bb.putShort(2, fragTotalLen.toShort())
+            bb.putShort(4, packetId.toShort())
+            val flagsAndOffset = (if (moreFragments) 0x2000 else 0x0000) or ((offset / 8) and 0x1FFF)
+            bb.putShort(6, flagsAndOffset.toShort())
+            bb.putShort(10, 0.toShort())
+            val checksum = calculateInternetChecksum(fragPacket, 0, ipHeaderLen)
+            bb.putShort(10, checksum.toShort())
+
+            System.arraycopy(fullPacket, ipHeaderLen + offset, fragPacket, ipHeaderLen, chunkLen)
+            fragments.add(fragPacket)
+            offset += chunkLen
+        }
+
+        return fragments
+    }
+
+    private fun fragmentIpv6Packet(fullPacket: ByteArray, mtu: Int): List<ByteArray> {
+        val ipv6HeaderLen = 40
+        val fragExtHeaderLen = 8
+        val totalUpperLen = fullPacket.size - ipv6HeaderLen
+        if (totalUpperLen <= 0) return listOf(fullPacket)
+
+        val maxFragPayload = ((mtu - ipv6HeaderLen - fragExtHeaderLen) / 8) * 8
+        if (maxFragPayload < 8) return listOf(fullPacket)
+
+        val fragId = fragmentIdGenerator.getAndIncrement()
+        val fragments = ArrayList<ByteArray>((totalUpperLen + maxFragPayload - 1) / maxFragPayload)
+        var offset = 0
+
+        while (offset < totalUpperLen) {
+            val chunkLen = minOf(maxFragPayload, totalUpperLen - offset)
+            val moreFragments = offset + chunkLen < totalUpperLen
+            val payloadLengthField = fragExtHeaderLen + chunkLen
+            val fragPacket = ByteArray(ipv6HeaderLen + payloadLengthField)
+
+            // Copy 40-byte IPv6 base header
+            System.arraycopy(fullPacket, 0, fragPacket, 0, ipv6HeaderLen)
+            val bb = ByteBuffer.wrap(fragPacket)
+            bb.putShort(4, payloadLengthField.toShort())
+            bb.put(6, 44.toByte()) // Next Header: Fragment Header (44)
+
+            // 8-byte IPv6 Fragment Header at offset 40
+            bb.put(40, 17.toByte()) // Next Header: UDP (17)
+            bb.put(41, 0.toByte()) // Reserved
+            val fragOffsetAndM = ((offset / 8) shl 3) or (if (moreFragments) 1 else 0)
+            bb.putShort(42, fragOffsetAndM.toShort())
+            bb.putInt(44, fragId)
+
+            System.arraycopy(fullPacket, ipv6HeaderLen + offset, fragPacket, ipv6HeaderLen + fragExtHeaderLen, chunkLen)
+            fragments.add(fragPacket)
+            offset += chunkLen
+        }
+
+        return fragments
     }
 
     /**
@@ -207,7 +407,7 @@ object DnsPacketBuilder {
         bb.put(0x00.toByte()) // ToS
         bb.putShort(ipTotalLen.toShort())
         bb.putShort(0x0000.toShort()) // Identification
-        bb.putShort(0x4000.toShort()) // Flags: Don't Fragment
+        bb.putShort(0x0000.toShort()) // Flags: Allow fragmentation (DF=0)
         bb.put(64.toByte()) // TTL
         bb.put(17.toByte()) // Protocol: UDP
         bb.putShort(0.toShort()) // Checksum placeholder

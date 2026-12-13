@@ -43,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +58,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zevbuild.zevblock.R
@@ -92,6 +94,7 @@ fun DashboardScreen(
     isBypassActive: Boolean = false,
     bypassRemainingMs: Long = 0L,
     isRecoveryNeeded: Boolean = false,
+    isAccessibilityEnabledInOs: Boolean = isAccessibilityActive,
     ruleCount: Int,
     dnsLogs: List<DnsLogEntry>,
     accessibilityLogs: List<AccessibilityLogEntry>,
@@ -103,7 +106,8 @@ fun DashboardScreen(
     onNavigateToPartner: () -> Unit = onNavigateToSetup,
     onNavigateToSettings: () -> Unit = onNavigateToSetup,
     onOpenLiveDnsSheet: () -> Unit = {},
-    onCancelBypass: () -> Unit = {}
+    onCancelBypass: () -> Unit = {},
+    onDismissRecovery: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val colors = ZevTheme.colors
@@ -187,14 +191,13 @@ fun DashboardScreen(
                     colors = CardDefaults.cardColors(containerColor = colors.surface),
                     border = BorderStroke(1.dp, colors.amber)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column {
                             Text(
                                 text = "Protection Interrupted",
                                 fontWeight = FontWeight.Bold,
@@ -203,19 +206,52 @@ fun DashboardScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = if (!isAccessibilityActive) "Browser Guard was stopped by Android. Check battery exemption and re-enable."
-                                else "Local DNS VPN stopped unexpectedly. Tap to resume network filtering.",
+                                text = when {
+                                    !isAccessibilityActive && !isAccessibilityEnabledInOs ->
+                                        "Browser Guard is turned off in Android Accessibility Settings."
+                                    !isAccessibilityActive ->
+                                        "Browser Guard was stopped by Android. Check battery exemption and toggle Accessibility."
+                                    else ->
+                                        "Local DNS VPN stopped unexpectedly. Tap to resume network filtering."
+                                },
                                 fontSize = 12.sp,
                                 color = colors.textSecondary
                             )
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = onNavigateToSetup,
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.amber),
-                            shape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Fix Now", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = colors.amberBtnFg)
+                            Button(
+                                onClick = onNavigateToSetup,
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.amber),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "Fix Now",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = colors.amberBtnFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onDismissRecovery,
+                                modifier = Modifier.testTag("dismiss_recovery_button"),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.border)
+                            ) {
+                                Text(
+                                    text = "Dismiss",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = colors.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -329,6 +365,49 @@ fun DashboardScreen(
                     }
                 }
             }
+        } else if (updateStatus is UpdateStatus.ReadyToInstall) {
+            item(key = "update_ready_card") {
+                val ready = updateStatus as UpdateStatus.ReadyToInstall
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("app_update_ready_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
+                    border = BorderStroke(1.dp, colors.green)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = "Update Ready", tint = colors.green, modifier = Modifier.size(22.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Update Downloaded & Ready",
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                fontSize = 15.sp
+                            )
+                        }
+                        Text(
+                            text = "Tap Install Now to open the Android package installer for the verified APK.",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { AppUpdateManager.installApk(context, ready.apkFile) },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.greenBtn),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Install Now", color = colors.greenBtnFg, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            OutlinedButton(onClick = { AppUpdateManager.dismissUpdate() }, shape = RoundedCornerShape(10.dp)) {
+                                Text("Later", color = colors.textMuted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // 2. Hero Posture Card (Truthful Independent Posture + Honest KPIs)
@@ -365,8 +444,16 @@ fun DashboardScreen(
                 }
             }
 
-            val safeSearchText = if (isVpnRunning && safeSearchEnabled) "Enforced" else "Off"
-            val safeSearchColor = if (isVpnRunning && safeSearchEnabled) colors.teal else colors.amber
+            val safeSearchText = when {
+                !safeSearchEnabled -> "Off"
+                isVpnRunning -> "Enforced"
+                else -> "Standby"
+            }
+            val safeSearchColor = when {
+                !safeSearchEnabled -> colors.amber
+                isVpnRunning -> colors.teal
+                else -> colors.amberSoftText
+            }
 
             Card(
                 modifier = Modifier
@@ -435,9 +522,9 @@ fun DashboardScreen(
                         )
                         MetricBox(
                             modifier = Modifier.weight(1f),
-                            title = "Clean Streak",
+                            title = if (isCoreActive) "Clean Streak" else "Tracked Days",
                             value = "${streakDays}d",
-                            color = colors.green
+                            color = if (isCoreActive) colors.green else colors.teal
                         )
                         MetricBox(
                             modifier = Modifier.weight(1f),
@@ -545,7 +632,8 @@ fun DashboardScreen(
         item(key = "weekly_bar_chart") {
             WeeklyProtectionBarChart(
                 past7Days = past7Days,
-                streakDays = streakDays
+                streakDays = streakDays,
+                isCoreActive = isCoreActive
             )
         }
 
@@ -792,10 +880,10 @@ fun MetricBox(
                         color = color
                     )
                 } else {
-                    Text(value, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = color, maxLines = 1)
+                    Text(value, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(title, fontSize = 11.sp, color = colors.textMuted, maxLines = 1)
+                Text(title, fontSize = 11.sp, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -842,8 +930,8 @@ private fun LayerRowCard(
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
-                        Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                        Text(subtitle, fontSize = 12.sp, color = colors.textSecondary, maxLines = 1)
+                        Text(title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(subtitle, fontSize = 12.sp, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
@@ -861,11 +949,18 @@ private fun LayerRowCard(
 @Composable
 fun WeeklyProtectionBarChart(
     past7Days: List<DayStat>,
-    streakDays: Int
+    streakDays: Int,
+    isCoreActive: Boolean = true
 ) {
     val colors = ZevTheme.colors
-    var selectedIdx by remember(past7Days) {
-        mutableIntStateOf((past7Days.size - 1).coerceAtLeast(0))
+    var selectedDateStr by remember { mutableStateOf<String?>(null) }
+    val selectedIdx = remember(past7Days, selectedDateStr) {
+        val matched = if (selectedDateStr != null) {
+            past7Days.indexOfFirst { it.dateStr == selectedDateStr }
+        } else {
+            -1
+        }
+        if (matched >= 0) matched else (past7Days.size - 1).coerceAtLeast(0)
     }
 
     Card(
@@ -880,14 +975,16 @@ fun WeeklyProtectionBarChart(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "7-DAY PROTECTION MOMENTUM",
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.textMuted,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -898,16 +995,22 @@ fun WeeklyProtectionBarChart(
                     )
                 }
 
+                Spacer(modifier = Modifier.width(8.dp))
+
+                val pillColor = if (isCoreActive) colors.green else colors.teal
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = colors.green.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, colors.green.copy(alpha = 0.5f))
+                    color = pillColor.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, pillColor.copy(alpha = 0.5f))
                 ) {
                     Text(
-                        text = "$streakDays Days Protected",
+                        text = if (isCoreActive) "$streakDays Days Protected" else "$streakDays Days Tracked",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = colors.green,
+                        fontSize = 11.sp,
+                        color = pillColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
@@ -918,14 +1021,17 @@ fun WeeklyProtectionBarChart(
             val maxBlocks = (past7Days.maxOfOrNull { it.totalBlocks } ?: 1L).coerceAtLeast(10L).toFloat()
 
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(112.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
                 past7Days.forEachIndexed { index, day ->
-                    val fraction = (day.totalBlocks.toFloat() / maxBlocks).coerceIn(0.1f, 1f)
+                    val barHeight = if (day.totalBlocks <= 0L) {
+                        4.dp
+                    } else {
+                        val ratio = (day.totalBlocks.toFloat() / maxBlocks).coerceIn(0f, 1f)
+                        (10f + 62f * ratio).dp
+                    }
                     val isSelected = index == selectedIdx
                     val isToday = day.dayLabel == "Today"
 
@@ -933,7 +1039,7 @@ fun WeeklyProtectionBarChart(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { selectedIdx = index }
+                            .clickable { selectedDateStr = day.dateStr }
                             .padding(vertical = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Bottom
@@ -943,13 +1049,15 @@ fun WeeklyProtectionBarChart(
                             fontSize = 11.sp,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Normal,
-                            color = if (isSelected) colors.green else colors.textSecondary
+                            color = if (isSelected) colors.green else colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Box(
                             modifier = Modifier
                                 .width(22.dp)
-                                .height((72 * fraction).dp)
+                                .height(barHeight)
                                 .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
                                 .background(
                                     when {
@@ -964,7 +1072,9 @@ fun WeeklyProtectionBarChart(
                             text = day.dayLabel,
                             fontSize = 11.sp,
                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isSelected) colors.textPrimary else colors.textMuted
+                            color = if (isSelected) colors.textPrimary else colors.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -982,7 +1092,7 @@ fun WeeklyProtectionBarChart(
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = "${inspectedDay.dayLabel}: DNS ${inspectedDay.dnsBlocked} • Screen ${inspectedDay.screenBlocked} • Chat ${inspectedDay.chatWarnings} • Tamper ${inspectedDay.settingsBlocked}",
+                        text = "${inspectedDay.dayLabel}: DNS ${inspectedDay.dnsBlocked} • Screen ${inspectedDay.screenBlocked} • Incog ${inspectedDay.incognitoBlocked} • Chat ${inspectedDay.chatWarnings} • Tamper ${inspectedDay.settingsBlocked}",
                         fontSize = 11.sp,
                         fontFamily = FontFamily.Monospace,
                         color = colors.textSecondary

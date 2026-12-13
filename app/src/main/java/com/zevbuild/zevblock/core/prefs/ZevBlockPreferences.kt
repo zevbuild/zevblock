@@ -3,6 +3,8 @@ package com.zevbuild.zevblock.core.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import com.zevbuild.zevblock.accessibility.ShieldAccessibilityService
+import com.zevbuild.zevblock.core.diagnostics.AppLogger
+import com.zevbuild.zevblock.core.diagnostics.LogCategory
 import com.zevbuild.zevblock.vpn.DnsBlockerVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,6 +49,7 @@ class ZevBlockPreferences(context: Context) {
     val safeSearchEnabled: StateFlow<Boolean> = _safeSearchEnabled.asStateFlow()
 
     init {
+        AppLogger.init(appContext)
         applyToServices()
     }
 
@@ -68,11 +71,13 @@ class ZevBlockPreferences(context: Context) {
     fun setDevLabEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_DEV_LAB_ENABLED, enabled).apply()
         _devLabEnabled.value = enabled
+        AppLogger.i(LogCategory.SYSTEM, TAG, "Developer Lab toggled: enabled=$enabled")
     }
 
     fun setOnboardingCompleted(completed: Boolean) {
         prefs.edit().putBoolean(KEY_ONBOARDING_DONE, completed).apply()
         _hasCompletedOnboarding.value = completed
+        AppLogger.i(LogCategory.SYSTEM, TAG, "Onboarding completed=$completed")
     }
 
     fun setVpnExpectedActive(expected: Boolean) {
@@ -91,30 +96,35 @@ class ZevBlockPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_INCOGNITO_BLOCK, enabled).apply()
         _incognitoBlockEnabled.value = enabled
         ShieldAccessibilityService.isIncognitoBlockEnabled = enabled
+        AppLogger.i(LogCategory.SECURITY, TAG, "Incognito guard toggled: enabled=$enabled")
     }
 
     fun setNsfwFilterEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_NSFW_FILTER, enabled).apply()
         _nsfwFilterEnabled.value = enabled
         ShieldAccessibilityService.isNsfwFilterEnabled = enabled
+        AppLogger.i(LogCategory.SECURITY, TAG, "NSFW screen filter toggled: enabled=$enabled")
     }
 
     fun setChatWarningEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_CHAT_WARNING, enabled).apply()
         _chatWarningEnabled.value = enabled
         ShieldAccessibilityService.isChatWarningEnabled = enabled
+        AppLogger.i(LogCategory.SECURITY, TAG, "Chat warning toggled: enabled=$enabled")
     }
 
     fun setSettingsGuardEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SETTINGS_GUARD, enabled).apply()
         _settingsGuardEnabled.value = enabled
         ShieldAccessibilityService.isSettingsGuardEnabled = enabled
+        AppLogger.i(LogCategory.SECURITY, TAG, "Settings tamper guard toggled: enabled=$enabled")
     }
 
     fun setSafeSearchEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SAFESEARCH_ENABLED, enabled).apply()
         _safeSearchEnabled.value = enabled
         DnsBlockerVpnService.safeSearchManager.isEnabled = enabled
+        AppLogger.i(LogCategory.SECURITY, TAG, "SafeSearch VIP toggled: enabled=$enabled")
     }
 
     fun applyToServices() {
@@ -126,6 +136,7 @@ class ZevBlockPreferences(context: Context) {
     }
 
     companion object {
+        private const val TAG = "ZevBlockPreferences"
         const val PREFS_NAME = "zevblock_ui_preferences"
         const val THEME_DARK = "dark"
         const val THEME_LIGHT = "light"

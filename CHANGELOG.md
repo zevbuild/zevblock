@@ -7,6 +7,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.3] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.3` (`versionCode 20`)
+- **Commit:** `08195ce`
+- **Summary:** Add in-app log system and fix 29 security, VPN, accessibility, and UI bugs
+
 ## [v2026.12.13.2] - 2026-12-13
 
 - **Type:** Release

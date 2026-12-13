@@ -13,7 +13,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class DomainBlocklistMatcher {
 
-    private val blockedDomains = HashSet<String>(512)
+    private val immutableAdultDomains = HashSet<String>(512)
+    private val trackerAndHostDomains = HashSet<String>(512)
     private val allowedDomains = HashSet<String>()
     private val customRules = HashSet<String>()
 
@@ -32,43 +33,43 @@ class DomainBlocklistMatcher {
     fun isBlocked(rawDomain: String): BlockResult {
         val domain = rawDomain.lowercase().trimEnd('.')
 
-        // 1. Hierarchical Blocklist Suffix Match against HARDCODED Adult Seed / StevenBlack rules
-        // Hardcoded adult blocks are IMMUTABLE and can NEVER be bypassed, whitelisted, or removed!
-        var current = domain
-        while (current.isNotEmpty()) {
-            val matched = synchronized(lock) { blockedDomains.contains(current) }
-            if (matched) {
-                return BlockResult(isBlocked = true, matchedRule = current, reason = "Adult Shield Blocklist")
-            }
-            val dotIndex = current.indexOf('.')
-            if (dotIndex == -1) break
-            current = current.substring(dotIndex + 1)
+        // 1. Hierarchical Blocklist Suffix Match against IMMUTABLE Adult Seed & CDN rules.
+        // Hardcoded adult blocks can NEVER be bypassed, allowlisted, or removed.
+        val adultMatch = synchronized(lock) { findMatchingRuleInSet(domain, immutableAdultDomains) }
+        if (adultMatch != null) {
+            return BlockResult(isBlocked = true, matchedRule = adultMatch, reason = "Adult Shield Blocklist")
         }
 
-        // 2. Check Custom User Rules (e.g. custom triggers, gambling, distracting domains)
-        val isCustom = synchronized(lock) { isDomainInSet(domain, customRules) }
-        if (isCustom) {
-            return BlockResult(isBlocked = true, matchedRule = domain, reason = "Custom User Blocklist")
-        }
-
-        // 3. Check Allowlist (Only applicable to non-adult, non-custom domains)
-        val isAllowed = synchronized(lock) { isDomainInSet(domain, allowedDomains) }
+        // 2. Check Allowlist (Applies cleanly to non-adult trackers, StevenBlack hosts, and custom rules)
+        val isAllowed = synchronized(lock) { findMatchingRuleInSet(domain, allowedDomains) != null }
         if (isAllowed) {
             return BlockResult(isBlocked = false, matchedRule = null, reason = "Explicitly allowed")
+        }
+
+        // 3. Check Custom User Rules (e.g. custom triggers, gambling, distracting domains)
+        val customMatch = synchronized(lock) { findMatchingRuleInSet(domain, customRules) }
+        if (customMatch != null) {
+            return BlockResult(isBlocked = true, matchedRule = customMatch, reason = "Custom User Blocklist")
+        }
+
+        // 4. Check Non-Adult Trackers, Ad Networks, Malware Seeds, & Loaded StevenBlack Hosts
+        val trackerMatch = synchronized(lock) { findMatchingRuleInSet(domain, trackerAndHostDomains) }
+        if (trackerMatch != null) {
+            return BlockResult(isBlocked = true, matchedRule = trackerMatch, reason = "Tracker & Hosts Blocklist")
         }
 
         return BlockResult(isBlocked = false, matchedRule = null, reason = "Allowed")
     }
 
-    private fun isDomainInSet(domain: String, set: Set<String>): Boolean {
+    private fun findMatchingRuleInSet(domain: String, set: Set<String>): String? {
         var current = domain
         while (current.isNotEmpty()) {
-            if (set.contains(current)) return true
+            if (set.contains(current)) return current
             val dotIndex = current.indexOf('.')
             if (dotIndex == -1) break
             current = current.substring(dotIndex + 1)
         }
-        return false
+        return null
     }
 
     /**
@@ -102,11 +103,12 @@ class DomainBlocklistMatcher {
             }
         }
 
-        synchronized(lock) {
-            blockedDomains.addAll(localSet)
+        val totalRules = synchronized(lock) {
+            trackerAndHostDomains.addAll(localSet)
+            immutableAdultDomains.size + trackerAndHostDomains.size
         }
 
-        Log.i(TAG, "Loaded $count rules from StevenBlack hosts. Total rules in memory: ${blockedDomains.size}")
+        Log.i(TAG, "Loaded $count rules from StevenBlack hosts. Total baseline rules in memory: $totalRules")
         return count
     }
 
@@ -118,6 +120,7 @@ class DomainBlocklistMatcher {
         val clean = domain.lowercase().trimEnd('.')
         if (isValidDomain(clean)) {
             synchronized(lock) {
+                allowedDomains.remove(clean)
                 customRules.add(clean)
             }
         }
@@ -141,15 +144,7 @@ class DomainBlocklistMatcher {
 
     fun isHardcodedAdultDomain(rawDomain: String): Boolean {
         val domain = rawDomain.lowercase().trimEnd('.')
-        var current = domain
-        while (current.isNotEmpty()) {
-            val matched = synchronized(lock) { blockedDomains.contains(current) }
-            if (matched) return true
-            val dotIndex = current.indexOf('.')
-            if (dotIndex == -1) break
-            current = current.substring(dotIndex + 1)
-        }
-        return false
+        return synchronized(lock) { findMatchingRuleInSet(domain, immutableAdultDomains) != null }
     }
 
     fun addAllowedDomain(domain: String) {
@@ -171,12 +166,12 @@ class DomainBlocklistMatcher {
 
     fun clearBlocklist() {
         synchronized(lock) {
-            blockedDomains.clear()
+            trackerAndHostDomains.clear()
         }
     }
 
     fun getRuleCount(): Int {
-        return synchronized(lock) { blockedDomains.size + customRules.size }
+        return synchronized(lock) { immutableAdultDomains.size + trackerAndHostDomains.size + customRules.size }
     }
 
     private fun isValidDomain(domain: String): Boolean {
@@ -190,7 +185,7 @@ class DomainBlocklistMatcher {
      * to ensure immediate protection upon launch.
      */
     private fun loadDefaultSeedRules() {
-        val seeds = listOf(
+        val trackerAndMalwareSeeds = listOf(
             // Telemetry & Spyware Trackers
             "telemetry.sdk.applovin.com",
             "app-measurement.com",
@@ -235,8 +230,10 @@ class DomainBlocklistMatcher {
             "coin-hive.com",
             "miner.pr0gramm.com",
             "jsecoin.com",
-            "webmine.pro",
+            "webmine.pro"
+        )
 
+        val adultSeeds = listOf(
             // Adult Content Delivery Networks (CDNs) - Blocking these stops streaming video & images
             "phncdn.com",
             "ypncdn.com",
@@ -389,9 +386,13 @@ class DomainBlocklistMatcher {
         )
 
         synchronized(lock) {
-            blockedDomains.addAll(seeds)
+            trackerAndHostDomains.addAll(trackerAndMalwareSeeds)
+            immutableAdultDomains.addAll(adultSeeds)
         }
-        Log.i(TAG, "Initialized default seed blocklist with ${seeds.size} baseline rules.")
+        Log.i(
+            TAG,
+            "Initialized default seed blocklist with ${adultSeeds.size} immutable adult rules and ${trackerAndMalwareSeeds.size} tracker/malware rules."
+        )
     }
 
     companion object {

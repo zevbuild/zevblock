@@ -51,15 +51,20 @@ import com.zevbuild.zevblock.ui.theme.ZevTheme
  */
 @Composable
 fun WelcomePurposeDialog(
+    isMandatoryOnboarding: Boolean = true,
     onDismiss: () -> Unit
 ) {
     val colors = ZevTheme.colors
 
     Dialog(
-        onDismissRequest = { /* Require explicit acknowledgment */ },
+        onDismissRequest = {
+            if (!isMandatoryOnboarding) {
+                onDismiss()
+            }
+        },
         properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
+            dismissOnBackPress = !isMandatoryOnboarding,
+            dismissOnClickOutside = !isMandatoryOnboarding,
             usePlatformDefaultWidth = false
         )
     ) {

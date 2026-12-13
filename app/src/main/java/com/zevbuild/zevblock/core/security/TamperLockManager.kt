@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
 import android.util.Log
+import com.zevbuild.zevblock.core.diagnostics.AppLogger
+import com.zevbuild.zevblock.core.diagnostics.LogCategory
 import java.net.URLEncoder
 import java.nio.ByteBuffer
 import java.security.MessageDigest
@@ -11,7 +13,6 @@ import java.security.SecureRandom
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * TamperLockManager handles:
@@ -22,10 +23,12 @@ import kotlin.math.min
  */
 class TamperLockManager(context: Context) {
 
+    private val appContext: Context = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     init {
+        AppLogger.init(appContext)
         migrateLegacyPlaintextStorage()
     }
 
@@ -36,15 +39,29 @@ class TamperLockManager(context: Context) {
     /**
      * Verifies a 6-digit candidate code against the partner's TOTP secret.
      * Features:
+     * - Lockout-first check: Never records attempts or extends lockout while already locked out.
      * - Replay-resistant: Rejects any code matching an already accepted time step.
      * - Brute-force throttling: Enforces temporary lockouts after repeated failed attempts.
      * - Clock skew tolerant: Allows ±1 step (±30s) without accepting stale steps.
      * - Constant-time comparison: Prevents timing side-channel leaks.
-     * - Zero-leak logging: Never prints secret keys or submitted OTP codes to logcat.
+     * - Zero-leak logging: Never prints secret keys or submitted OTP codes to logs.
      */
     @Synchronized
     fun verifyPartnerTotp(candidateCode: String): Boolean {
-        // Enforce strict 6-digit formatting
+        // 1. Check lockout BEFORE validating/recording malformed attempts
+        val lockoutRemainingMs = getLockoutRemainingMs()
+        if (lockoutRemainingMs > 0L) {
+            Log.w(TAG, "Partner TOTP rejected: temporarily locked out for ${lockoutRemainingMs / 1000}s.")
+            AppLogger.w(LogCategory.SECURITY, TAG, "Partner TOTP attempt rejected during active lockout")
+            return false
+        }
+
+        if (!isPartnerConfigured()) {
+            Log.w(TAG, "Partner TOTP verification failed: no partner secret paired.")
+            return false
+        }
+
+        // 2. Enforce strict 6-digit formatting
         val trimmed = candidateCode.trim()
         if (trimmed.length != 6 || !trimmed.all { it.isDigit() }) {
             Log.w(TAG, "Partner TOTP rejected: input must be strictly 6 numeric digits.")
@@ -52,16 +69,10 @@ class TamperLockManager(context: Context) {
             return false
         }
 
-        // Check if currently locked out due to excessive failed attempts
-        val lockoutRemainingMs = getLockoutRemainingMs()
-        if (lockoutRemainingMs > 0) {
-            Log.w(TAG, "Partner TOTP rejected: temporarily locked out for ${lockoutRemainingMs / 1000}s.")
-            return false
-        }
-
         val secret = getPartnerSecret()
         if (secret.isNullOrBlank()) {
-            Log.w(TAG, "Partner TOTP verification failed: no partner secret paired.")
+            Log.e(TAG, "Partner TOTP verification failed closed: secret unavailable or Keystore corrupted.")
+            AppLogger.e(LogCategory.SECURITY, TAG, "Partner TOTP failed closed: secret decryption unavailable")
             return false
         }
 
@@ -81,51 +92,109 @@ class TamperLockManager(context: Context) {
             }
 
             val expectedCode = generateTotpCodeForStep(secret, step)
-            if (isConstantTimeEqual(expectedCode, trimmed)) {
+            if (expectedCode.length == 6 && isConstantTimeEqual(expectedCode, trimmed)) {
                 // Successfully authenticated! Atomically commit the consumed step and reset failed attempts
                 prefs.edit()
                     .putLong(KEY_LAST_ACCEPTED_STEP, step)
                     .putBoolean(KEY_PAIRING_CONFIRMED, true)
                     .putInt(KEY_FAILED_ATTEMPTS, 0)
+                    .putLong(KEY_LOCKOUT_REMAINING, 0L)
+                    .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
+                    .putLong(KEY_LOCKOUT_LAST_WALL, 0L)
                     .putLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
                     .putLong(KEY_LOCKOUT_UNTIL_WALL, 0L)
                     .commit()
 
                 Log.i(TAG, "Partner TOTP successfully verified and step $step consumed (replay-locked).")
+                AppLogger.i(LogCategory.SECURITY, TAG, "Partner TOTP verified (step=$step)")
                 return true
             }
         }
 
         Log.w(TAG, "Partner TOTP verification failed for input code.")
+        AppLogger.w(LogCategory.SECURITY, TAG, "Partner TOTP verification failed")
         recordFailedAttempt()
         return false
     }
 
     /**
      * Checks if TOTP verification is currently throttled / locked out.
+     * Uses monotonic delta tracking with reboot detection so uptime from before a reboot
+     * can never produce multi-day lockouts.
      */
     @Synchronized
     fun getLockoutRemainingMs(): Long {
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
 
+        if (prefs.contains(KEY_LOCKOUT_REMAINING)) {
+            var remaining = prefs.getLong(KEY_LOCKOUT_REMAINING, 0L)
+            if (remaining <= 0L) {
+                return 0L
+            }
+            remaining = remaining.coerceAtMost(MAX_LOCKOUT_DURATION_MS)
+            val lastElapsed = prefs.getLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
+            val lastWall = prefs.getLong(KEY_LOCKOUT_LAST_WALL, nowWall)
+
+            if (nowElapsed < lastElapsed) {
+                val deltaWall = nowWall - lastWall
+                if (deltaWall in 1..MAX_SANE_WALL_CLOCK_JUMP_MS) {
+                    remaining = max(0L, remaining - deltaWall)
+                }
+            } else {
+                val deltaElapsed = nowElapsed - lastElapsed
+                remaining = max(0L, remaining - deltaElapsed)
+            }
+
+            if (remaining <= 0L) {
+                clearLockoutState()
+                return 0L
+            }
+
+            prefs.edit()
+                .putLong(KEY_LOCKOUT_REMAINING, remaining)
+                .putLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
+                .putLong(KEY_LOCKOUT_LAST_WALL, nowWall)
+                .apply()
+            return remaining
+        }
+
+        // Legacy fallback for pre-migration lockout state
         val lockoutElapsed = prefs.getLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
         val lockoutWall = prefs.getLong(KEY_LOCKOUT_UNTIL_WALL, 0L)
-
         if (lockoutElapsed <= 0L && lockoutWall <= 0L) return 0L
 
-        val remainingElapsed = max(0L, lockoutElapsed - nowElapsed)
-        val remainingWall = max(0L, lockoutWall - nowWall)
-        val remaining = max(remainingElapsed, remainingWall)
+        val rawElapsedRemaining = max(0L, lockoutElapsed - nowElapsed)
+        val remainingWall = max(0L, lockoutWall - nowWall).coerceAtMost(MAX_LOCKOUT_DURATION_MS)
+        val remaining = if (rawElapsedRemaining <= MAX_LOCKOUT_DURATION_MS) {
+            max(rawElapsedRemaining, remainingWall)
+        } else {
+            // Rebooted after multi-day uptime: never trust stale pre-reboot elapsed timestamp
+            remainingWall
+        }
 
         if (remaining <= 0L) {
-            // Lockout expired
-            prefs.edit()
-                .putLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
-                .putLong(KEY_LOCKOUT_UNTIL_WALL, 0L)
-                .apply()
+            clearLockoutState()
+            return 0L
         }
+
+        // Migrate into reboot-safe remaining tracker
+        prefs.edit()
+            .putLong(KEY_LOCKOUT_REMAINING, remaining)
+            .putLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
+            .putLong(KEY_LOCKOUT_LAST_WALL, nowWall)
+            .apply()
         return remaining
+    }
+
+    private fun clearLockoutState() {
+        prefs.edit()
+            .putLong(KEY_LOCKOUT_REMAINING, 0L)
+            .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
+            .putLong(KEY_LOCKOUT_LAST_WALL, 0L)
+            .putLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
+            .putLong(KEY_LOCKOUT_UNTIL_WALL, 0L)
+            .apply()
     }
 
     private fun recordFailedAttempt() {
@@ -136,16 +205,20 @@ class TamperLockManager(context: Context) {
         val nowWall = System.currentTimeMillis()
 
         val lockoutDurationMs = when {
-            attempts >= 15 -> 15 * 60 * 1000L // 15 minutes lockout
-            attempts >= 10 -> 5 * 60 * 1000L  // 5 minutes lockout
-            attempts >= 5 -> 30 * 1000L       // 30 seconds throttle
+            attempts >= 15 -> MAX_LOCKOUT_DURATION_MS // 15 minutes lockout
+            attempts >= 10 -> 5 * 60 * 1000L          // 5 minutes lockout
+            attempts >= 5 -> 30 * 1000L               // 30 seconds throttle
             else -> 0L
         }
 
-        if (lockoutDurationMs > 0) {
+        if (lockoutDurationMs > 0L) {
+            editor.putLong(KEY_LOCKOUT_REMAINING, lockoutDurationMs)
+            editor.putLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
+            editor.putLong(KEY_LOCKOUT_LAST_WALL, nowWall)
             editor.putLong(KEY_LOCKOUT_UNTIL_ELAPSED, nowElapsed + lockoutDurationMs)
             editor.putLong(KEY_LOCKOUT_UNTIL_WALL, nowWall + lockoutDurationMs)
             Log.w(TAG, "Repeated invalid TOTP attempts ($attempts); lockout engaged for ${lockoutDurationMs / 1000}s")
+            AppLogger.w(LogCategory.SECURITY, TAG, "TOTP lockout engaged for ${lockoutDurationMs / 1000}s after $attempts failed attempts")
         }
         editor.commit()
     }
@@ -159,16 +232,49 @@ class TamperLockManager(context: Context) {
         val randomBytes = ByteArray(20) // 160 bits (recommended for SHA1 HMAC)
         SecureRandom().nextBytes(randomBytes)
         val base32Secret = Base32.encode(randomBytes)
-        savePartnerSecret(base32Secret)
+        val saved = savePartnerSecret(base32Secret)
+        if (!saved) {
+            throw IllegalStateException("Failed to encrypt partner secret in Keystore")
+        }
         prefs.edit()
             .putBoolean(KEY_PAIRING_CONFIRMED, false)
             .remove(KEY_LAST_ACCEPTED_STEP)
             .putInt(KEY_FAILED_ATTEMPTS, 0)
+            .putLong(KEY_LOCKOUT_REMAINING, 0L)
+            .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
+            .putLong(KEY_LOCKOUT_LAST_WALL, 0L)
             .putLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
             .putLong(KEY_LOCKOUT_UNTIL_WALL, 0L)
             .commit()
         Log.i(TAG, "Generated and stored new accountability partner TOTP secret (Keystore-encrypted)")
+        AppLogger.i(LogCategory.SECURITY, TAG, "Generated new Keystore-encrypted partner secret")
         return base32Secret
+    }
+
+    /**
+     * Returns true if an encrypted or legacy partner secret is stored in preferences,
+     * regardless of whether Keystore decryption currently succeeds (fail-closed check).
+     */
+    @Synchronized
+    fun hasEncryptedPartnerSecret(): Boolean {
+        return prefs.contains(KEY_PARTNER_SECRET_ENCRYPTED) ||
+            prefs.contains(KEY_PARTNER_SECRET_LEGACY)
+    }
+
+    /**
+     * Returns true when a partner lock has been configured (even if Keystore decryption fails).
+     * UI and service gates MUST use this instead of `getPartnerSecret() != null` so Keystore
+     * corruption fails CLOSED.
+     */
+    @Synchronized
+    fun isPartnerConfigured(): Boolean = hasEncryptedPartnerSecret()
+
+    /**
+     * Returns true if a partner secret exists on disk but Keystore decryption failed.
+     */
+    @Synchronized
+    fun isPartnerKeyCorrupted(): Boolean {
+        return hasEncryptedPartnerSecret() && getPartnerSecret() == null
     }
 
     /**
@@ -176,7 +282,7 @@ class TamperLockManager(context: Context) {
      */
     @Synchronized
     fun isPairingConfirmed(): Boolean {
-        if (getPartnerSecret() == null) return false
+        if (!isPartnerConfigured()) return false
         if (prefs.contains(KEY_PAIRING_CONFIRMED)) {
             return prefs.getBoolean(KEY_PAIRING_CONFIRMED, false)
         }
@@ -205,6 +311,7 @@ class TamperLockManager(context: Context) {
             val decrypted = CryptoKeyManager.decrypt(encryptedPayload)
             if (decrypted == null) {
                 Log.e(TAG, "CRITICAL: Failed to decrypt partner secret from Keystore! Failing closed.")
+                AppLogger.e(LogCategory.SECURITY, TAG, "Partner secret Keystore decryption failed; failing closed")
             }
             return decrypted
         }
@@ -212,8 +319,9 @@ class TamperLockManager(context: Context) {
         // Check if legacy plaintext secret exists and migrate
         val legacySecret = prefs.getString(KEY_PARTNER_SECRET_LEGACY, null)
         if (!legacySecret.isNullOrBlank()) {
-            savePartnerSecret(legacySecret)
-            prefs.edit().remove(KEY_PARTNER_SECRET_LEGACY).commit()
+            if (savePartnerSecret(legacySecret)) {
+                prefs.edit().remove(KEY_PARTNER_SECRET_LEGACY).commit()
+            }
             return legacySecret
         }
         return null
@@ -230,9 +338,13 @@ class TamperLockManager(context: Context) {
             .remove(KEY_PAIRING_CONFIRMED)
             .remove(KEY_LAST_ACCEPTED_STEP)
             .remove(KEY_FAILED_ATTEMPTS)
+            .remove(KEY_LOCKOUT_REMAINING)
+            .remove(KEY_LOCKOUT_LAST_ELAPSED)
+            .remove(KEY_LOCKOUT_LAST_WALL)
             .remove(KEY_LOCKOUT_UNTIL_ELAPSED)
             .remove(KEY_LOCKOUT_UNTIL_WALL)
             .commit()
+        AppLogger.i(LogCategory.SECURITY, TAG, "Partner pairing cleared")
     }
 
     /**
@@ -251,6 +363,10 @@ class TamperLockManager(context: Context) {
      */
     fun generateTotpCodeForStep(base32Secret: String, step: Long): String {
         val keyBytes = Base32.decode(base32Secret)
+        if (keyBytes.isEmpty()) {
+            Log.w(TAG, "Empty Base32 secret key passed to TOTP generator")
+            return ""
+        }
         val data = ByteBuffer.allocate(8).putLong(step).array()
 
         val mac = Mac.getInstance("HmacSHA1")
@@ -260,20 +376,21 @@ class TamperLockManager(context: Context) {
         // Dynamic truncation (RFC 4226 section 5.4)
         val offset = hash[hash.size - 1].toInt() and 0x0F
         val binary = ((hash[offset].toInt() and 0x7F) shl 24) or
-                ((hash[offset + 1].toInt() and 0xFF) shl 16) or
-                ((hash[offset + 2].toInt() and 0xFF) shl 8) or
-                (hash[offset + 3].toInt() and 0xFF)
+            ((hash[offset + 1].toInt() and 0xFF) shl 16) or
+            ((hash[offset + 2].toInt() and 0xFF) shl 8) or
+            (hash[offset + 3].toInt() and 0xFF)
 
         val otp = binary % 1_000_000
         return String.format(java.util.Locale.US, "%06d", otp)
     }
 
-    private fun savePartnerSecret(secret: String) {
-        val encrypted = CryptoKeyManager.encrypt(secret)
+    private fun savePartnerSecret(secret: String): Boolean {
+        val encrypted = CryptoKeyManager.encrypt(secret) ?: return false
         prefs.edit()
             .putString(KEY_PARTNER_SECRET_ENCRYPTED, encrypted)
             .remove(KEY_PARTNER_SECRET_LEGACY)
             .commit()
+        return true
     }
 
     // =========================================================================
@@ -288,19 +405,22 @@ class TamperLockManager(context: Context) {
     fun startCooldown(durationMs: Long = DEFAULT_COOLDOWN_MS) {
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
+        val safeDuration = durationMs.coerceAtLeast(1L)
 
         prefs.edit()
             .putBoolean(KEY_COOLDOWN_ACTIVE, true)
             .putBoolean(KEY_COOLDOWN_COMPLETED, false)
-            .putLong(KEY_COOLDOWN_DURATION, durationMs)
-            .putLong(KEY_COOLDOWN_REMAINING, durationMs)
+            .remove(KEY_COOLDOWN_COMPLETED_SIGNATURE)
+            .putLong(KEY_COOLDOWN_DURATION, safeDuration)
+            .putLong(KEY_COOLDOWN_REMAINING, safeDuration)
             .putLong(KEY_LAST_CHECKED_ELAPSED, nowElapsed)
             .putLong(KEY_LAST_CHECKED_WALL, nowWall)
             .putLong(KEY_COOLDOWN_START_WALL, nowWall)
-            .putString(KEY_COOLDOWN_SIGNATURE, createCooldownSignature(durationMs, durationMs, nowElapsed, nowWall))
+            .putString(KEY_COOLDOWN_SIGNATURE, createCooldownSignature(safeDuration, safeDuration, nowElapsed, nowWall))
             .commit()
 
-        Log.i(TAG, "Anti-tamper cooldown timer started: duration=$durationMs ms ($durationMs / 60000 min)")
+        Log.i(TAG, "Anti-tamper cooldown timer started: duration=$safeDuration ms")
+        AppLogger.i(LogCategory.SECURITY, TAG, "Cooldown started (durationMs=$safeDuration, purpose=${getCooldownPurpose()})")
     }
 
     /**
@@ -313,7 +433,15 @@ class TamperLockManager(context: Context) {
 
         // Validate integrity signature & state bounds
         if (!verifyCooldownSignature()) {
-            Log.e(TAG, "Cooldown integrity check failed! Storage tampered. Enforcing safety lock.")
+            if (!isPartnerConfigured()) {
+                Log.w(TAG, "Corrupted cooldown state cleared because no partner is configured.")
+                AppLogger.w(LogCategory.SECURITY, TAG, "Cleared corrupted cooldown state (unpaired)")
+                cancelCooldown()
+                return 0L
+            }
+            Log.e(TAG, "Cooldown integrity check failed! Resetting to signed safety cooldown.")
+            AppLogger.e(LogCategory.SECURITY, TAG, "Cooldown integrity check failed; resetting to signed safety cooldown")
+            startCooldown(DEFAULT_COOLDOWN_MS)
             return DEFAULT_COOLDOWN_MS
         }
 
@@ -358,8 +486,18 @@ class TamperLockManager(context: Context) {
         return prefs.getBoolean(KEY_COOLDOWN_ACTIVE, false)
     }
 
+    @Synchronized
     fun isCooldownFinished(): Boolean {
-        return prefs.getBoolean(KEY_COOLDOWN_COMPLETED, false)
+        if (!prefs.getBoolean(KEY_COOLDOWN_COMPLETED, false)) {
+            return false
+        }
+        if (!verifyCooldownCompletedSignature()) {
+            Log.e(TAG, "Completed cooldown signature invalid/missing! Rejecting forged unlock.")
+            AppLogger.e(LogCategory.SECURITY, TAG, "Completed cooldown HMAC verification failed; clearing")
+            cancelCooldown()
+            return false
+        }
+        return true
     }
 
     @Synchronized
@@ -369,13 +507,19 @@ class TamperLockManager(context: Context) {
             .putBoolean(KEY_COOLDOWN_COMPLETED, false)
             .putLong(KEY_COOLDOWN_REMAINING, 0L)
             .remove(KEY_COOLDOWN_SIGNATURE)
+            .remove(KEY_COOLDOWN_COMPLETED_SIGNATURE)
             .remove(KEY_COOLDOWN_PURPOSE)
             .commit()
         Log.i(TAG, "Cooldown timer cancelled")
+        AppLogger.i(LogCategory.SECURITY, TAG, "Cooldown cancelled")
     }
 
     @Synchronized
     fun setCooldownPurpose(purpose: String) {
+        if (prefs.getBoolean(KEY_COOLDOWN_COMPLETED, false) && verifyCooldownCompletedSignature()) {
+            // Do not allow changing purpose after a cooldown completion has already been sealed
+            return
+        }
         prefs.edit().putString(KEY_COOLDOWN_PURPOSE, purpose).apply()
     }
 
@@ -391,24 +535,33 @@ class TamperLockManager(context: Context) {
     @Synchronized
     fun consumeCompletedCooldown(): Boolean {
         if (!isCooldownFinished()) return false
+        val purpose = getCooldownPurpose()
         prefs.edit()
             .putBoolean(KEY_COOLDOWN_ACTIVE, false)
             .putBoolean(KEY_COOLDOWN_COMPLETED, false)
             .putLong(KEY_COOLDOWN_REMAINING, 0L)
             .remove(KEY_COOLDOWN_SIGNATURE)
+            .remove(KEY_COOLDOWN_COMPLETED_SIGNATURE)
             .remove(KEY_COOLDOWN_PURPOSE)
             .commit()
+        AppLogger.i(LogCategory.SECURITY, TAG, "Consumed completed cooldown (purpose=$purpose)")
         return true
     }
 
     @Synchronized
     private fun markCooldownCompleted() {
+        val purpose = getCooldownPurpose()
+        val duration = prefs.getLong(KEY_COOLDOWN_DURATION, DEFAULT_COOLDOWN_MS)
+        val startWall = prefs.getLong(KEY_COOLDOWN_START_WALL, 0L)
+        val completedSig = createCooldownCompletedSignature(purpose, duration, startWall)
         prefs.edit()
             .putBoolean(KEY_COOLDOWN_ACTIVE, false)
             .putBoolean(KEY_COOLDOWN_COMPLETED, true)
             .putLong(KEY_COOLDOWN_REMAINING, 0L)
+            .putString(KEY_COOLDOWN_COMPLETED_SIGNATURE, completedSig)
             .commit()
         Log.i(TAG, "Cooldown timer reached 0: Unlock authorized.")
+        AppLogger.i(LogCategory.SECURITY, TAG, "Cooldown completed and sealed (purpose=$purpose)")
     }
 
     // =========================================================================
@@ -429,26 +582,32 @@ class TamperLockManager(context: Context) {
     fun startTemporaryBypass(durationMs: Long) {
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
+        val safeDuration = durationMs.coerceIn(1L, MAX_BYPASS_DURATION_MS)
 
         prefs.edit()
             .putBoolean(KEY_BYPASS_ACTIVE, true)
-            .putLong(KEY_BYPASS_DURATION, durationMs)
-            .putLong(KEY_BYPASS_REMAINING, durationMs)
+            .putLong(KEY_BYPASS_DURATION, safeDuration)
+            .putLong(KEY_BYPASS_REMAINING, safeDuration)
             .putLong(KEY_BYPASS_LAST_ELAPSED, nowElapsed)
             .putLong(KEY_BYPASS_LAST_WALL, nowWall)
-            .putString(KEY_BYPASS_SIGNATURE, createBypassSignature(durationMs, durationMs, nowElapsed, nowWall))
+            .putString(KEY_BYPASS_SIGNATURE, createBypassSignature(safeDuration, safeDuration, nowElapsed, nowWall))
             .commit()
 
         cachedBypassActive = true
-        Log.i(TAG, "Temporary bypass activated for $durationMs ms ($durationMs / 60000 min)")
+        Log.i(TAG, "Temporary bypass activated for $safeDuration ms")
+        AppLogger.i(LogCategory.SECURITY, TAG, "Temporary bypass started (durationMs=$safeDuration)")
     }
 
     @Synchronized
     fun getRemainingBypassMs(): Long {
-        if (!isBypassActive()) return 0L
+        if (!prefs.getBoolean(KEY_BYPASS_ACTIVE, false)) {
+            cachedBypassActive = false
+            return 0L
+        }
 
         if (!verifyBypassSignature()) {
             Log.e(TAG, "Bypass signature validation failed! Cancelling bypass.")
+            AppLogger.e(LogCategory.SECURITY, TAG, "Bypass HMAC verification failed; cancelling bypass")
             cancelTemporaryBypass()
             return 0L
         }
@@ -485,13 +644,21 @@ class TamperLockManager(context: Context) {
             .putString(KEY_BYPASS_SIGNATURE, createBypassSignature(duration, remaining, nowElapsed, nowWall))
             .apply()
 
+        cachedBypassActive = true
         return remaining
     }
 
+    /**
+     * Checks whether temporary bypass is currently active AND cryptographically valid AND unexpired.
+     * Automatically cancels expired or tampered bypass windows even if MainActivity is closed.
+     */
+    @Synchronized
     fun isBypassActive(): Boolean {
-        val active = prefs.getBoolean(KEY_BYPASS_ACTIVE, false)
-        cachedBypassActive = active
-        return active
+        if (!prefs.getBoolean(KEY_BYPASS_ACTIVE, false)) {
+            cachedBypassActive = false
+            return false
+        }
+        return getRemainingBypassMs() > 0L
     }
 
     @Synchronized
@@ -503,6 +670,7 @@ class TamperLockManager(context: Context) {
             .commit()
         cachedBypassActive = false
         Log.i(TAG, "Temporary bypass terminated: protections fully re-engaged.")
+        AppLogger.i(LogCategory.SECURITY, TAG, "Temporary bypass terminated")
     }
 
     private fun createBypassSignature(
@@ -512,10 +680,7 @@ class TamperLockManager(context: Context) {
         lastWall: Long
     ): String {
         val payload = "BYPASS:D:$duration|R:$remaining|E:$lastElapsed|W:$lastWall"
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(getOrCreateDeviceKey(), "HmacSHA256"))
-        val sig = mac.doFinal(payload.toByteArray(Charsets.UTF_8))
-        return sig.joinToString("") { "%02x".format(it) }
+        return hmacSha256Hex(payload)
     }
 
     private fun verifyBypassSignature(): Boolean {
@@ -526,9 +691,9 @@ class TamperLockManager(context: Context) {
         val storedSig = prefs.getString(KEY_BYPASS_SIGNATURE, null) ?: return false
 
         // State bounds validation
-        if (duration <= 0L || duration > 24 * 3_600_000L) return false
+        if (duration <= 0L || duration > MAX_BYPASS_DURATION_MS) return false
         if (remaining < 0L || remaining > duration) return false
-        if (lastElapsed <= 0L || lastWall <= 0L) return false
+        if (lastElapsed < 0L || lastWall <= 0L) return false
 
         val computedSig = createBypassSignature(duration, remaining, lastElapsed, lastWall)
         return isConstantTimeEqual(computedSig, storedSig)
@@ -537,6 +702,31 @@ class TamperLockManager(context: Context) {
     // =========================================================================
     // SECTION 3: CRYPTOGRAPHIC INTEGRITY SEALING
     // =========================================================================
+
+    /**
+     * Signs arbitrary domain-scoped data using the device integrity HMAC key.
+     */
+    @Synchronized
+    fun signData(domain: String, data: String): String {
+        return hmacSha256Hex("DATA:$domain|$data")
+    }
+
+    /**
+     * Verifies an HMAC signature created by [signData] using constant-time comparison.
+     */
+    @Synchronized
+    fun verifySignedData(domain: String, data: String, signature: String): Boolean {
+        if (signature.isBlank()) return false
+        val expected = signData(domain, data)
+        return isConstantTimeEqual(expected, signature)
+    }
+
+    private fun hmacSha256Hex(payload: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(getOrCreateDeviceKey(), "HmacSHA256"))
+        val sig = mac.doFinal(payload.toByteArray(Charsets.UTF_8))
+        return sig.joinToString("") { "%02x".format(it) }
+    }
 
     @Synchronized
     private fun getOrCreateDeviceKey(): ByteArray {
@@ -547,14 +737,16 @@ class TamperLockManager(context: Context) {
                 return decrypted
             }
             Log.e(TAG, "Corrupt device integrity key; regenerating new hardware key.")
+            AppLogger.e(LogCategory.SECURITY, TAG, "Device integrity key unreadable; regenerating")
         }
 
         // Migrate legacy plaintext key if found
         val legacyHex = prefs.getString(KEY_DEVICE_INTEGRITY_KEY_LEGACY, null)
         if (legacyHex != null && legacyHex.length == 64) {
             val keyBytes = legacyHex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-            saveDeviceKey(keyBytes)
-            prefs.edit().remove(KEY_DEVICE_INTEGRITY_KEY_LEGACY).commit()
+            if (saveDeviceKey(keyBytes)) {
+                prefs.edit().remove(KEY_DEVICE_INTEGRITY_KEY_LEGACY).commit()
+            }
             return keyBytes
         }
 
@@ -565,12 +757,13 @@ class TamperLockManager(context: Context) {
         return newKey
     }
 
-    private fun saveDeviceKey(key: ByteArray) {
-        val encrypted = CryptoKeyManager.encryptBytes(key)
+    private fun saveDeviceKey(key: ByteArray): Boolean {
+        val encrypted = CryptoKeyManager.encryptBytes(key) ?: return false
         prefs.edit()
             .putString(KEY_DEVICE_INTEGRITY_KEY_ENCRYPTED, encrypted)
             .remove(KEY_DEVICE_INTEGRITY_KEY_LEGACY)
             .commit()
+        return true
     }
 
     private fun createCooldownSignature(
@@ -580,10 +773,7 @@ class TamperLockManager(context: Context) {
         lastWall: Long
     ): String {
         val payload = "D:$duration|R:$remaining|E:$lastElapsed|W:$lastWall"
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(getOrCreateDeviceKey(), "HmacSHA256"))
-        val sig = mac.doFinal(payload.toByteArray(Charsets.UTF_8))
-        return sig.joinToString("") { "%02x".format(it) }
+        return hmacSha256Hex(payload)
     }
 
     private fun verifyCooldownSignature(): Boolean {
@@ -596,10 +786,30 @@ class TamperLockManager(context: Context) {
         // State bounds validation
         if (duration <= 0L || duration > 30 * 86_400_000L) return false
         if (remaining < 0L || remaining > duration) return false
-        if (lastElapsed <= 0L || lastWall <= 0L) return false
+        if (lastElapsed < 0L || lastWall <= 0L) return false
 
         val computedSig = createCooldownSignature(duration, remaining, lastElapsed, lastWall)
         return isConstantTimeEqual(computedSig, storedSig)
+    }
+
+    private fun createCooldownCompletedSignature(
+        purpose: String,
+        duration: Long,
+        startWall: Long
+    ): String {
+        val payload = "COOLDOWN_DONE:P:$purpose|D:$duration|S:$startWall"
+        return hmacSha256Hex(payload)
+    }
+
+    private fun verifyCooldownCompletedSignature(): Boolean {
+        val storedSig = prefs.getString(KEY_COOLDOWN_COMPLETED_SIGNATURE, null) ?: return false
+        val purpose = getCooldownPurpose()
+        val duration = prefs.getLong(KEY_COOLDOWN_DURATION, -1L)
+        val startWall = prefs.getLong(KEY_COOLDOWN_START_WALL, -1L)
+        if (duration <= 0L || startWall <= 0L) return false
+
+        val expectedSig = createCooldownCompletedSignature(purpose, duration, startWall)
+        return isConstantTimeEqual(expectedSig, storedSig)
     }
 
     private fun isConstantTimeEqual(a: String, b: String): Boolean {
@@ -702,7 +912,9 @@ class TamperLockManager(context: Context) {
         const val BYPASS_15_MIN_MS = 15 * 60 * 1000L
         const val BYPASS_30_MIN_MS = 30 * 60 * 1000L
         const val BYPASS_1_HOUR_MS = 60 * 60 * 1000L
+        private const val MAX_BYPASS_DURATION_MS = 24 * 3_600_000L
 
+        private const val MAX_LOCKOUT_DURATION_MS = 15 * 60 * 1000L
         private const val MAX_SANE_WALL_CLOCK_JUMP_MS = 7 * 24 * 3600 * 1000L // 7 days
 
         // Preference keys
@@ -711,11 +923,15 @@ class TamperLockManager(context: Context) {
         private const val KEY_PAIRING_CONFIRMED = "partner_pairing_confirmed"
         private const val KEY_LAST_ACCEPTED_STEP = "totp_last_accepted_step"
         private const val KEY_FAILED_ATTEMPTS = "totp_failed_attempts"
+        private const val KEY_LOCKOUT_REMAINING = "totp_lockout_remaining"
+        private const val KEY_LOCKOUT_LAST_ELAPSED = "totp_lockout_last_elapsed"
+        private const val KEY_LOCKOUT_LAST_WALL = "totp_lockout_last_wall"
         private const val KEY_LOCKOUT_UNTIL_ELAPSED = "totp_lockout_until_elapsed"
         private const val KEY_LOCKOUT_UNTIL_WALL = "totp_lockout_until_wall"
 
         private const val KEY_COOLDOWN_ACTIVE = "cooldown_active"
         private const val KEY_COOLDOWN_COMPLETED = "cooldown_completed"
+        private const val KEY_COOLDOWN_COMPLETED_SIGNATURE = "cooldown_completed_signature"
         private const val KEY_COOLDOWN_PURPOSE = "cooldown_purpose"
 
         const val COOLDOWN_PURPOSE_UNLOCK = "unlock_settings"
@@ -742,8 +958,13 @@ class TamperLockManager(context: Context) {
         private var cachedBypassActive: Boolean = false
 
         fun isBypassActive(context: Context): Boolean {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getBoolean(KEY_BYPASS_ACTIVE, false)
+            val appCtx = context.applicationContext
+            val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_BYPASS_ACTIVE, false)) {
+                cachedBypassActive = false
+                return false
+            }
+            return TamperLockManager(appCtx).isBypassActive()
         }
     }
 }

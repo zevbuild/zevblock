@@ -3,6 +3,8 @@
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.zevbuild.zevblock.core.diagnostics.AppLogger
+import com.zevbuild.zevblock.core.diagnostics.LogCategory
 
 /**
  * OverlayManager handles rate-limited, debounced triggering of supportive security intervention overlays.
@@ -31,6 +33,7 @@ object OverlayManager {
         lastTriggerTime = now
 
         Log.w(TAG, "Triggering Security Warning Overlay: [$category / $alertType] $message")
+        AppLogger.w(LogCategory.SECURITY, TAG, "Triggered intervention overlay [$category / $alertType]")
         SecurityWarningOverlayActivity.show(
             context = context,
             alertType = alertType,

@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.2",
+    "tag":  "v2026.12.13.3",
     "branch":  "main",
-    "commit":  "6feafa0",
-    "releasedAt":  "2026-12-13T10:47:24Z",
-    "summary":  "Add .gitattributes for hook line endings",
-    "versionCode":  19,
-    "versionName":  "2026.12.13.2"
+    "commit":  "08195ce",
+    "releasedAt":  "2026-12-13T15:10:11Z",
+    "summary":  "Add in-app log system and fix 29 security, VPN, accessibility, and UI bugs",
+    "versionCode":  20,
+    "versionName":  "2026.12.13.3"
 }

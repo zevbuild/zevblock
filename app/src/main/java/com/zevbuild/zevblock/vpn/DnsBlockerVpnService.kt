@@ -7,26 +7,38 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.zevbuild.zevblock.MainActivity
 import com.zevbuild.zevblock.R
+import com.zevbuild.zevblock.core.accessibility.NsfwContentDetector
+import com.zevbuild.zevblock.core.diagnostics.AppLogger
 import com.zevbuild.zevblock.core.diagnostics.CrashGuardManager
+import com.zevbuild.zevblock.core.diagnostics.LogCategory
 import com.zevbuild.zevblock.core.dns.DnsLogEntry
 import com.zevbuild.zevblock.core.dns.DnsPacketBuilder
 import com.zevbuild.zevblock.core.dns.DnsPacketParser
+import com.zevbuild.zevblock.core.dns.DnsQuestion
+import com.zevbuild.zevblock.core.dns.DnsRecordType
 import com.zevbuild.zevblock.core.dns.DomainBlocklistMatcher
 import com.zevbuild.zevblock.core.dns.IpUdpPacket
 import com.zevbuild.zevblock.core.dns.ParsedDnsQuery
 import com.zevbuild.zevblock.core.dns.SafeSearchManager
 import com.zevbuild.zevblock.core.prefs.ZevBlockPreferences
+import com.zevbuild.zevblock.core.rules.CustomShieldRuleManager
 import com.zevbuild.zevblock.core.security.TamperLockManager
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,15 +51,19 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 
 /**
  * DnsBlockerVpnService:
@@ -60,13 +76,29 @@ import java.util.concurrent.atomic.AtomicLong
  */
 open class DnsBlockerVpnService : VpnService() {
 
+    private val vpnLifecycleLock = Any()
     private var vpnInterface: ParcelFileDescriptor? = null
+    private var vpnSessionJob: CompletableJob? = null
     private var serviceJob: Job? = null
     private var telemetryJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var customRuleManager: CustomShieldRuleManager? = null
+    @Volatile
+    private var isIpv6ActiveOnNetwork: Boolean = false
+    @Volatile
+    private var channelCreated: Boolean = false
+    @Volatile
+    private var lastServFailLogElapsed: Long = 0L
+    private val upstreamQueryIdGen = AtomicInteger(1000)
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CrashGuardManager.coroutineExceptionHandler("DnsBlockerVpnService")
     )
     private val upstreamSemaphore = Semaphore(32)
+
+    override fun onCreate() {
+        super.onCreate()
+        CrashGuardManager.initContext(applicationContext)
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action ?: ACTION_START
@@ -74,6 +106,7 @@ open class DnsBlockerVpnService : VpnService() {
 
         return when (action) {
             ACTION_STOP -> {
+                ensureForegroundForStopContract()
                 stopVpn()
                 START_NOT_STICKY
             }
@@ -84,13 +117,54 @@ open class DnsBlockerVpnService : VpnService() {
         }
     }
 
+    override fun onRevoke() {
+        Log.w(TAG, "VPN permission revoked by system or superseded by another VPN.")
+        AppLogger.w(LogCategory.VPN, TAG, "VPN permission revoked by OS or superseded by another VPN")
+        CrashGuardManager.recordServiceRecovery("DnsBlockerVpnService", "VPN revoked by OS or another VPN service")
+        stopVpn()
+    }
+
+    private fun ensureForegroundForStopContract() {
+        if (_isRunning.value) return
+        try {
+            ensureNotificationChannel()
+            val stopNotification = buildNotification(
+                titleText = "ZevBlock DNS Shield",
+                statusText = "Stopping DNS Sinkhole..."
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    stopNotification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForeground(NOTIFICATION_ID, stopNotification)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Could not promote service before stop: ${t.message}")
+        }
+    }
+
     private fun ensureDependencies() {
+        CrashGuardManager.initContext(applicationContext)
         ZevBlockPreferences.applyFromStorage(applicationContext)
+        val tamperLock = TamperLockManager(applicationContext)
         if (statsManager == null) {
             statsManager = com.zevbuild.zevblock.core.stats.ProtectionStatsManager(
                 applicationContext,
-                TamperLockManager(applicationContext)
+                tamperLock
             )
+        }
+        if (customRuleManager == null) {
+            customRuleManager = CustomShieldRuleManager(
+                applicationContext,
+                tamperLock,
+                blocklistMatcher,
+                NsfwContentDetector.shared
+            )
+        } else {
+            customRuleManager?.loadPersistedRules()
         }
     }
 
@@ -98,6 +172,7 @@ open class DnsBlockerVpnService : VpnService() {
         // Always satisfy the Android O+ startForegroundService() 5-second contract first,
         // even if the service is already running, to prevent ForegroundServiceDidNotStartInTimeException.
         try {
+            ensureNotificationChannel()
             val initialNotification = buildNotification(
                 titleText = "ZevBlock • ↓ ${formatSpeed(_downloadSpeedBps.value)}  ↑ ${formatSpeed(_uploadSpeedBps.value)}",
                 statusText = if (_isRunning.value) "DNS Sinkhole & Speed Monitor Active" else "Starting DNS Sinkhole & Speed Monitor...",
@@ -115,6 +190,7 @@ open class DnsBlockerVpnService : VpnService() {
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to promote DnsBlockerVpnService to foreground", t)
+            AppLogger.e(LogCategory.VPN, TAG, "Failed to promote VPN service to foreground", t)
             CrashGuardManager.recordHandledException("DnsBlockerVpnService.startForeground", t, autoRecovered = true)
             stopSelf()
             return false
@@ -130,31 +206,48 @@ open class DnsBlockerVpnService : VpnService() {
         try {
             if (prepare(this) != null) {
                 Log.w(TAG, "VPN consent not granted yet; stopping foreground service cleanly.")
+                AppLogger.w(LogCategory.VPN, TAG, "Stopped unpermitted VPN start (consent not granted)")
                 CrashGuardManager.recordServiceRecovery("DnsBlockerVpnService", "Stopped unpermitted background VPN start safely.")
                 stopVpn()
                 return false
             }
 
+            val hasIpv6 = detectActiveIpv6Connectivity(applicationContext)
+            isIpv6ActiveOnNetwork = hasIpv6
+
             val builder = Builder()
                 .setSession("ZevBlock DNS Sinkhole")
-                .setMtu(1500)
+                .setMtu(TUN_MTU)
                 .setBlocking(true)
                 // Virtual client endpoint (Decoupled from DNS Server IP to prevent Linux loopback capture!)
                 .addAddress("10.254.1.2", 32)
-                .addAddress("fd00::2", 128)
                 // Assign local sinkhole virtual gateway as system DNS server
                 .addDnsServer("10.254.1.1")
-                .addDnsServer("fd00::1")
                 // Route only virtual DNS traffic through TUN to preserve native TCP/UDP speed!
                 .addRoute("10.254.1.1", 32)
-                .addRoute("fd00::1", 128)
-                // Intercept common hardcoded public DNS servers to prevent app bypasses
+                // Intercept common hardcoded IPv4 public DNS servers to prevent app bypasses
                 .addRoute("8.8.8.8", 32)
                 .addRoute("8.8.4.4", 32)
                 .addRoute("1.1.1.1", 32)
                 .addRoute("1.0.0.1", 32)
                 .addRoute("9.9.9.9", 32)
                 .addRoute("94.140.14.14", 32)
+
+            if (hasIpv6) {
+                builder
+                    .addAddress("fd00::2", 128)
+                    .addDnsServer("fd00::1")
+                    .addRoute("fd00::1", 128)
+                    // Intercept common hardcoded IPv6 public DNS servers
+                    .addRoute("2001:4860:4860::8888", 128)
+                    .addRoute("2001:4860:4860::8844", 128)
+                    .addRoute("2606:4700:4700::1111", 128)
+                    .addRoute("2606:4700:4700::1001", 128)
+                    .addRoute("2620:fe::fe", 128)
+                    .addRoute("2620:fe::9", 128)
+                    .addRoute("2a10:50c0::ad1:ff", 128)
+                    .addRoute("2a10:50c0::ad2:ff", 128)
+            }
 
             // Exclude self application from VPN routing to avoid socket loopback deadlocks
             try {
@@ -169,289 +262,457 @@ open class DnsBlockerVpnService : VpnService() {
                 Log.w(TAG, "Could not set underlying networks: ${e.message}")
             }
 
-            vpnInterface = builder.establish()
-
-            if (vpnInterface == null) {
+            val established = builder.establish()
+            if (established == null) {
                 Log.e(TAG, "Failed to establish VPN TUN interface.")
+                AppLogger.e(LogCategory.VPN, TAG, "Failed to establish VPN TUN interface")
                 stopVpn()
                 return false
             }
 
-            _isRunning.value = true
+            val sessionJob: CompletableJob
+            synchronized(vpnLifecycleLock) {
+                vpnSessionJob?.cancel()
+                sessionJob = SupervisorJob(scope.coroutineContext[Job])
+                vpnSessionJob = sessionJob
+                vpnInterface = established
+                _isRunning.value = true
 
-            serviceJob?.cancel()
-            serviceJob = scope.launch {
-                runPacketLoop(vpnInterface!!)
+                serviceJob = scope.launch(sessionJob) {
+                    runPacketLoop(established, sessionJob)
+                }
+                telemetryJob = scope.launch(sessionJob) {
+                    runTrafficAndNotificationLoop()
+                }
             }
 
-            telemetryJob?.cancel()
-            telemetryJob = scope.launch {
-                runTrafficAndNotificationLoop()
-            }
+            registerUnderlyingNetworkCallback()
 
-            Log.i(TAG, "ZevBlock DNS Sinkhole successfully established.")
+            val customDomainCount = blocklistMatcher.getCustomBlockedDomains().size
+            Log.i(TAG, "ZevBlock DNS Sinkhole established (ipv6=$hasIpv6, customDomains=$customDomainCount).")
+            AppLogger.i(LogCategory.VPN, TAG, "VPN established (ipv6=$hasIpv6, customDomains=$customDomainCount)")
             return true
         } catch (t: Throwable) {
             Log.e(TAG, "Fatal error establishing VPN", t)
+            AppLogger.e(LogCategory.VPN, TAG, "Fatal error establishing VPN", t)
             CrashGuardManager.recordHandledException("DnsBlockerVpnService.establish", t, autoRecovered = true)
             stopVpn()
             return false
         }
     }
 
+    private fun registerUnderlyingNetworkCallback() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            unregisterUnderlyingNetworkCallback()
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    isIpv6ActiveOnNetwork = detectActiveIpv6Connectivity(applicationContext)
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+                    isIpv6ActiveOnNetwork = detectActiveIpv6Connectivity(applicationContext)
+                }
+
+                override fun onLost(network: Network) {
+                    isIpv6ActiveOnNetwork = detectActiveIpv6Connectivity(applicationContext)
+                }
+            }
+            cm.registerNetworkCallback(request, cb)
+            networkCallback = cb
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not register underlying network callback: ${e.message}")
+        }
+    }
+
+    private fun unregisterUnderlyingNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun detectActiveIpv6Connectivity(context: Context): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            for (network in cm.allNetworks) {
+                val caps = cm.getNetworkCapabilities(network) ?: continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
+                val lp = cm.getLinkProperties(network) ?: continue
+                val hasGlobalIpv6 = lp.linkAddresses.any { la ->
+                    val addr = la.address
+                    addr is Inet6Address && !addr.isLinkLocalAddress && !addr.isLoopbackAddress && !addr.isMulticastAddress
+                }
+                val hasIpv6DefaultRoute = lp.routes.any { route ->
+                    route.isDefaultRoute && (route.destination.address is Inet6Address || route.gateway is Inet6Address)
+                }
+                if (hasGlobalIpv6 || hasIpv6DefaultRoute) {
+                    return true
+                }
+            }
+            false
+        } catch (e: Exception) {
+            Log.w(TAG, "IPv6 probe failed; assuming IPv4-only: ${e.message}")
+            false
+        }
+    }
+
     /**
      * Samples device and app-level TrafficStats every 2 seconds to compute live
      * download/upload speeds and daily data usage, updating both UI StateFlows
-     * and the persistent Notification Panel.
+     * and the persistent Notification Panel without unnecessary binder/disk churn.
      */
     private suspend fun runTrafficAndNotificationLoop() {
         val myUid = Process.myUid()
         val trafficPrefs = applicationContext.getSharedPreferences(TRAFFIC_PREFS_NAME, Context.MODE_PRIVATE)
+        val powerManager = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val dayFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-        var lastRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-        var lastTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
-        var lastAppRx = TrafficStats.getUidRxBytes(myUid).coerceAtLeast(0L)
-        var lastAppTx = TrafficStats.getUidTxBytes(myUid).coerceAtLeast(0L)
+        var lastRx = TrafficStats.getTotalRxBytes().let { if (it >= 0L) it else -1L }
+        var lastTx = TrafficStats.getTotalTxBytes().let { if (it >= 0L) it else -1L }
+        var lastAppRx = TrafficStats.getUidRxBytes(myUid).let { if (it >= 0L) it else -1L }
+        var lastAppTx = TrafficStats.getUidTxBytes(myUid).let { if (it >= 0L) it else -1L }
         var lastSampleElapsed = SystemClock.elapsedRealtime()
+        var lastPrefsWriteElapsed = lastSampleElapsed
+        var lastDnsSnapshotElapsed = lastSampleElapsed
+        var lastDnsSnapshotTotal = _totalQueries.get()
+        var lastNotifKey: Triple<String, String, String>? = null
 
-        while (scope.isActive && _isRunning.value) {
-            delay(2000L)
-            if (!_isRunning.value) break
+        var savedDay = dayFormatter.format(System.currentTimeMillis())
+        val storedDay = trafficPrefs.getString("current_day", "")
+        var dayDl = if (storedDay == savedDay) trafficPrefs.getLong("day_dl_bytes", 0L) else 0L
+        var dayUl = if (storedDay == savedDay) trafficPrefs.getLong("day_ul_bytes", 0L) else 0L
+        var dayAppDl = if (storedDay == savedDay) trafficPrefs.getLong("day_app_dl_bytes", 0L) else 0L
+        var dayAppUl = if (storedDay == savedDay) trafficPrefs.getLong("day_app_ul_bytes", 0L) else 0L
+        var dirtyTrafficPrefs = storedDay != savedDay
 
-            val nowElapsed = SystemClock.elapsedRealtime()
-            val elapsedSec = ((nowElapsed - lastSampleElapsed) / 1000.0).coerceAtLeast(0.5)
-            lastSampleElapsed = nowElapsed
+        _todayDownloadBytes.value = dayDl
+        _todayUploadBytes.value = dayUl
+        _todayAppDownloadBytes.value = dayAppDl
+        _todayAppUploadBytes.value = dayAppUl
 
-            val currentRx = TrafficStats.getTotalRxBytes().coerceAtLeast(lastRx)
-            val currentTx = TrafficStats.getTotalTxBytes().coerceAtLeast(lastTx)
-            val currentAppRx = TrafficStats.getUidRxBytes(myUid).coerceAtLeast(lastAppRx)
-            val currentAppTx = TrafficStats.getUidTxBytes(myUid).coerceAtLeast(lastAppTx)
+        try {
+            while (coroutineContext.isActive && _isRunning.value) {
+                delay(2000L)
+                if (!coroutineContext.isActive || !_isRunning.value) break
 
-            val deltaRx = (currentRx - lastRx).coerceAtLeast(0L)
-            val deltaTx = (currentTx - lastTx).coerceAtLeast(0L)
-            val deltaAppRx = (currentAppRx - lastAppRx).coerceAtLeast(0L)
-            val deltaAppTx = (currentAppTx - lastAppTx).coerceAtLeast(0L)
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val elapsedSec = ((nowElapsed - lastSampleElapsed) / 1000.0).coerceAtLeast(0.5)
+                lastSampleElapsed = nowElapsed
 
-            lastRx = currentRx
-            lastTx = currentTx
-            lastAppRx = currentAppRx
-            lastAppTx = currentAppTx
+                val (deltaRx, nextRx) = computeTrafficDelta(TrafficStats.getTotalRxBytes(), lastRx)
+                val (deltaTx, nextTx) = computeTrafficDelta(TrafficStats.getTotalTxBytes(), lastTx)
+                val (deltaAppRx, nextAppRx) = computeTrafficDelta(TrafficStats.getUidRxBytes(myUid), lastAppRx)
+                val (deltaAppTx, nextAppTx) = computeTrafficDelta(TrafficStats.getUidTxBytes(myUid), lastAppTx)
 
-            val dlSpeed = (deltaRx / elapsedSec).toLong()
-            val ulSpeed = (deltaTx / elapsedSec).toLong()
-            val appDlSpeed = (deltaAppRx / elapsedSec).toLong()
-            val appUlSpeed = (deltaAppTx / elapsedSec).toLong()
+                lastRx = nextRx
+                lastTx = nextTx
+                lastAppRx = nextAppRx
+                lastAppTx = nextAppTx
 
-            _downloadSpeedBps.value = dlSpeed
-            _uploadSpeedBps.value = ulSpeed
-            _appDownloadSpeedBps.value = appDlSpeed
-            _appUploadSpeedBps.value = appUlSpeed
+                val dlSpeed = (deltaRx / elapsedSec).toLong()
+                val ulSpeed = (deltaTx / elapsedSec).toLong()
+                val appDlSpeed = (deltaAppRx / elapsedSec).toLong()
+                val appUlSpeed = (deltaAppTx / elapsedSec).toLong()
 
-            // Persist daily download/upload totals
-            val todayKey = dayFormatter.format(System.currentTimeMillis())
-            val savedDay = trafficPrefs.getString("current_day", "")
-            var dayDl = if (savedDay == todayKey) trafficPrefs.getLong("day_dl_bytes", 0L) else 0L
-            var dayUl = if (savedDay == todayKey) trafficPrefs.getLong("day_ul_bytes", 0L) else 0L
-            var dayAppDl = if (savedDay == todayKey) trafficPrefs.getLong("day_app_dl_bytes", 0L) else 0L
-            var dayAppUl = if (savedDay == todayKey) trafficPrefs.getLong("day_app_ul_bytes", 0L) else 0L
+                _downloadSpeedBps.value = dlSpeed
+                _uploadSpeedBps.value = ulSpeed
+                _appDownloadSpeedBps.value = appDlSpeed
+                _appUploadSpeedBps.value = appUlSpeed
 
-            dayDl += deltaRx
-            dayUl += deltaTx
-            dayAppDl += deltaAppRx
-            dayAppUl += deltaAppTx
+                val todayKey = dayFormatter.format(System.currentTimeMillis())
+                val dayChanged = todayKey != savedDay
+                if (dayChanged) {
+                    savedDay = todayKey
+                    dayDl = 0L
+                    dayUl = 0L
+                    dayAppDl = 0L
+                    dayAppUl = 0L
+                    dirtyTrafficPrefs = true
+                }
 
-            trafficPrefs.edit()
-                .putString("current_day", todayKey)
-                .putLong("day_dl_bytes", dayDl)
-                .putLong("day_ul_bytes", dayUl)
-                .putLong("day_app_dl_bytes", dayAppDl)
-                .putLong("day_app_ul_bytes", dayAppUl)
-                .apply()
+                val hasTrafficDelta = deltaRx > 0L || deltaTx > 0L || deltaAppRx > 0L || deltaAppTx > 0L
+                if (hasTrafficDelta) {
+                    dayDl += deltaRx
+                    dayUl += deltaTx
+                    dayAppDl += deltaAppRx
+                    dayAppUl += deltaAppTx
+                    dirtyTrafficPrefs = true
+                }
 
-            _todayDownloadBytes.value = dayDl
-            _todayUploadBytes.value = dayUl
-            _todayAppDownloadBytes.value = dayAppDl
-            _todayAppUploadBytes.value = dayAppUl
+                _todayDownloadBytes.value = dayDl
+                _todayUploadBytes.value = dayUl
+                _todayAppDownloadBytes.value = dayAppDl
+                _todayAppUploadBytes.value = dayAppUl
 
-            val blocked = _blockedQueries.get()
-            val safe = _safeSearchQueries.get()
-            val allowed = _allowedQueries.get()
-            val latency = _lastUpstreamLatencyMs.value
-            val latencyLabel = if (latency > 0L) "${latency}ms" else "Ready"
-            val notifMode = ZevBlockPreferences.getNotificationMode(applicationContext)
+                if (dirtyTrafficPrefs && (dayChanged || nowElapsed - lastPrefsWriteElapsed >= TRAFFIC_PERSIST_INTERVAL_MS)) {
+                    trafficPrefs.edit()
+                        .putString("current_day", savedDay)
+                        .putLong("day_dl_bytes", dayDl)
+                        .putLong("day_ul_bytes", dayUl)
+                        .putLong("day_app_dl_bytes", dayAppDl)
+                        .putLong("day_app_ul_bytes", dayAppUl)
+                        .apply()
+                    lastPrefsWriteElapsed = nowElapsed
+                    dirtyTrafficPrefs = false
+                }
 
-            val title: String
-            val compactLine: String
-            if (notifMode == ZevBlockPreferences.NOTIF_SPEED) {
-                title = "ZevBlock • ↓ ${formatSpeed(dlSpeed)}  ↑ ${formatSpeed(ulSpeed)}"
-                compactLine = "Today: ↓ ${formatBytes(dayDl)} ↑ ${formatBytes(dayUl)} • Blocked: $blocked"
-            } else {
-                val safeStatus = if (safeSearchManager.isEnabled) "SafeSearch On" else "SafeSearch Off"
-                title = "ZevBlock Active • $safeStatus"
-                compactLine = "Blocked today: $blocked • ${_activeUpstreamLabel.value} ($latencyLabel)"
+                val blocked = _blockedQueries.get()
+                val safe = _safeSearchQueries.get()
+                val allowed = _allowedQueries.get()
+                val total = _totalQueries.get()
+                val latency = _lastUpstreamLatencyMs.value
+
+                if (total > lastDnsSnapshotTotal && nowElapsed - lastDnsSnapshotElapsed >= 60_000L) {
+                    lastDnsSnapshotElapsed = nowElapsed
+                    lastDnsSnapshotTotal = total
+                    AppLogger.d(
+                        LogCategory.DNS,
+                        TAG,
+                        "DNS stats snapshot: total=$total, blocked=$blocked, safeSearch=$safe, allowed=$allowed, latencyMs=$latency"
+                    )
+                }
+
+                val isInteractive = powerManager?.isInteractive ?: true
+                if (!isInteractive || !_isRunning.value) continue
+
+                val latencyLabel = if (latency > 0L) "${latency}ms" else "Ready"
+                val notifMode = ZevBlockPreferences.getNotificationMode(applicationContext)
+
+                val title: String
+                val compactLine: String
+                if (notifMode == ZevBlockPreferences.NOTIF_SPEED) {
+                    title = "ZevBlock • ↓ ${formatSpeed(dlSpeed)}  ↑ ${formatSpeed(ulSpeed)}"
+                    compactLine = "Today: ↓ ${formatBytes(dayDl)} ↑ ${formatBytes(dayUl)} • Session blocked: $blocked"
+                } else {
+                    val safeStatus = if (safeSearchManager.isEnabled) "SafeSearch On" else "SafeSearch Off"
+                    title = "ZevBlock Active • $safeStatus"
+                    compactLine = "Session blocked: $blocked • ${_activeUpstreamLabel.value} ($latencyLabel)"
+                }
+                val expandedText = buildString {
+                    append("Live Speed: ↓ ${formatSpeed(dlSpeed)}  |  ↑ ${formatSpeed(ulSpeed)}\n")
+                    append("Today's Data: ↓ ${formatBytes(dayDl)}  |  ↑ ${formatBytes(dayUl)} (App DNS: ↓ ${formatBytes(dayAppDl)} ↑ ${formatBytes(dayAppUl)})\n")
+                    append("DNS Shield: $blocked Blocked • $safe SafeSearch • $allowed Allowed ($latencyLabel)")
+                }
+
+                val notifKey = Triple(title, compactLine, expandedText)
+                if (notifKey != lastNotifKey && _isRunning.value) {
+                    lastNotifKey = notifKey
+                    updateNotification(titleText = title, statusText = compactLine, bigText = expandedText)
+                }
             }
-            val expandedText = buildString {
-                append("Live Speed: ↓ ${formatSpeed(dlSpeed)}  |  ↑ ${formatSpeed(ulSpeed)}\n")
-                append("Today's Data: ↓ ${formatBytes(dayDl)}  |  ↑ ${formatBytes(dayUl)} (App DNS: ↓ ${formatBytes(dayAppDl)} ↑ ${formatBytes(dayAppUl)})\n")
-                append("DNS Shield: $blocked Blocked • $safe SafeSearch • $allowed Allowed ($latencyLabel)")
+        } finally {
+            if (dirtyTrafficPrefs) {
+                try {
+                    trafficPrefs.edit()
+                        .putString("current_day", savedDay)
+                        .putLong("day_dl_bytes", dayDl)
+                        .putLong("day_ul_bytes", dayUl)
+                        .putLong("day_app_dl_bytes", dayAppDl)
+                        .putLong("day_app_ul_bytes", dayAppUl)
+                        .apply()
+                } catch (_: Exception) {
+                }
             }
-
-            updateNotification(titleText = title, statusText = compactLine, bigText = expandedText)
         }
     }
 
-    private suspend fun runPacketLoop(pfd: ParcelFileDescriptor) {
+    private suspend fun runPacketLoop(pfd: ParcelFileDescriptor, sessionJob: CompletableJob) {
         val fis = FileInputStream(pfd.fileDescriptor)
         val fos = FileOutputStream(pfd.fileDescriptor)
         val packetBuffer = ByteArray(32767)
 
         Log.i(TAG, "Entering DNS TUN packet loop...")
 
-        while (scope.isActive && _isRunning.value) {
-            try {
-                val bytesRead = fis.read(packetBuffer)
-                if (bytesRead < 0) break
-                if (bytesRead == 0) continue
-
-                // 1. Parse raw IP/UDP packet
-                val ipPacket = DnsPacketParser.parseIpPacket(packetBuffer, bytesRead) ?: continue
-
-                // Filter for destination port 53 (DNS)
-                if (ipPacket.dstPort != 53) continue
-
-                // 2. Parse DNS Query message
-                val dnsQuery = DnsPacketParser.parseDnsQuery(ipPacket.payload) ?: continue
-                val domain = dnsQuery.question.name
-
-                val total = _totalQueries.incrementAndGet()
-                totalQueriesCount.value = total
-
-                val isBypassActive = TamperLockManager.isBypassActive(this@DnsBlockerVpnService)
-
-                // 3. Step A: SafeSearch VIP Check (Strictly enforced at all times to prevent adult search results)
-                val safeSearchResponse = safeSearchManager.rewriteDns(dnsQuery)
-                if (safeSearchResponse != null) {
-                    val outPacket = DnsPacketBuilder.wrapDnsResponseInUdpIp(ipPacket, safeSearchResponse)
-                    synchronized(fos) {
-                        fos.write(outPacket)
-                    }
-                    val safeCount = _safeSearchQueries.incrementAndGet()
-                    safeSearchQueriesCount.value = safeCount
-                    logDnsEvent(
-                        domain = domain,
-                        type = "SafeSearch VIP",
-                        isBlocked = false,
-                        isSafeSearch = true,
-                        reason = "Tier 1: Forced Strict SafeSearch VIP (216.239.38.120)"
-                    )
-                    statsManager?.recordDnsQuery(isBlocked = false, isSafeSearch = true)
-                    continue
-                }
-
-                // 4. Step B: Domain Blocklist Check
-                // Zero-Bypass Guarantee: Built-in adult domains are IMMUTABLE and ALWAYS sinkholed, even during temporary bypass!
-                val blockResult = blocklistMatcher.isBlocked(domain)
-                val shouldBlock = if (isBypassActive) {
-                    blocklistMatcher.isHardcodedAdultDomain(domain)
-                } else {
-                    blockResult.isBlocked
-                }
-
-                if (shouldBlock) {
-                    val sinkholeResponse = DnsPacketBuilder.buildSinkholeResponse(dnsQuery, blockedIp = "0.0.0.0", isNxDomain = false)
-                    val outPacket = DnsPacketBuilder.wrapDnsResponseInUdpIp(ipPacket, sinkholeResponse)
-                    synchronized(fos) {
-                        fos.write(outPacket)
-                    }
-                    val blockedCount = _blockedQueries.incrementAndGet()
-                    blockedQueriesCount.value = blockedCount
-                    logDnsEvent(
-                        domain = domain,
-                        type = "Blocked (0.0.0.0)",
-                        isBlocked = true,
-                        isSafeSearch = false,
-                        reason = "Tier 2 Sinkhole: ${blockResult.reason} -> 0.0.0.0"
-                    )
-                    statsManager?.recordDnsQuery(isBlocked = true, isSafeSearch = false)
-                    continue
-                }
-
-                // 5. Step C: Forward clean query to Upstream Adult-Filtering DNS Resolver asynchronously
-                val allowedCount = _allowedQueries.incrementAndGet()
-                allowedQueriesCount.value = allowedCount
-                scope.launch(Dispatchers.IO) {
-                    upstreamSemaphore.withPermit {
-                        forwardUpstreamDns(ipPacket, dnsQuery, fos)
-                    }
-                }
-                logDnsEvent(
-                    domain = domain,
-                    type = "Allowed (1.1.1.3)",
-                    isBlocked = false,
-                    isSafeSearch = false,
-                    reason = "Tier 3 Allowed: Resolved via Cloudflare Family (1.1.1.3)"
-                )
-                statsManager?.recordDnsQuery(isBlocked = false, isSafeSearch = false)
-
-            } catch (e: Exception) {
-                if (!scope.isActive) {
+        try {
+            while (coroutineContext.isActive && _isRunning.value) {
+                val bytesRead = try {
+                    fis.read(packetBuffer)
+                } catch (ioe: IOException) {
+                    Log.i(TAG, "TUN read ended (${ioe.message}); exiting packet loop.")
                     break
                 }
-                Log.e(TAG, "Error processing DNS packet in loop", e)
-                delay(50)
+                if (bytesRead < 0) {
+                    Log.i(TAG, "TUN EOF reached ($bytesRead); exiting packet loop.")
+                    break
+                }
+                if (bytesRead == 0) continue
+
+                try {
+                    // 1. Parse raw IP/UDP packet
+                    val ipPacket = DnsPacketParser.parseIpPacket(packetBuffer, bytesRead) ?: continue
+
+                    // Filter for destination port 53 (DNS)
+                    if (ipPacket.dstPort != 53) continue
+
+                    // 2. Parse DNS Query message
+                    val dnsQuery = DnsPacketParser.parseDnsQuery(ipPacket.payload) ?: continue
+                    val domain = dnsQuery.question.name
+
+                    val total = _totalQueries.incrementAndGet()
+                    totalQueriesCount.value = total
+
+                    val isBypassActive = TamperLockManager.isBypassActive(this@DnsBlockerVpnService)
+
+                    // 3. Step A: SafeSearch VIP Check (Strictly enforced at all times to prevent adult search results)
+                    val cnameTarget = safeSearchManager.getCnameTargetForDomain(domain)
+                    val qType = dnsQuery.question.qType
+                    val needsDynamicSafeSearchResolution = cnameTarget != null &&
+                        (qType == DnsRecordType.A || qType == DnsRecordType.AAAA) &&
+                        safeSearchManager.getCachedVip(cnameTarget, qType) == null &&
+                        !(cnameTarget == SafeSearchManager.DUCKDUCKGO_SAFE_CNAME && qType == DnsRecordType.A)
+
+                    if (needsDynamicSafeSearchResolution && cnameTarget != null) {
+                        scope.launch(sessionJob) {
+                            upstreamSemaphore.withPermit {
+                                resolveCnameSafeSearchAndReply(ipPacket, dnsQuery, cnameTarget, fos)
+                            }
+                        }
+                        continue
+                    }
+
+                    val safeSearchResponse = safeSearchManager.rewriteDns(dnsQuery)
+                    if (safeSearchResponse != null) {
+                        val outPackets = DnsPacketBuilder.wrapDnsResponsePacketsInUdpIp(ipPacket, safeSearchResponse, TUN_MTU)
+                        writePacketsToTun(fos, outPackets)
+                        val safeCount = _safeSearchQueries.incrementAndGet()
+                        safeSearchQueriesCount.value = safeCount
+                        val vipDescription = safeSearchManager.describeMatch(domain) ?: "SafeSearch VIP"
+                        logDnsEvent(
+                            domain = domain,
+                            type = "SafeSearch VIP",
+                            isBlocked = false,
+                            isSafeSearch = true,
+                            reason = "Tier 1: Forced Strict SafeSearch -> $vipDescription"
+                        )
+                        statsManager?.recordDnsQuery(isBlocked = false, isSafeSearch = true)
+                        continue
+                    }
+
+                    // 4. Step B: Domain Blocklist Check
+                    // Zero-Bypass Guarantee: Built-in adult domains are IMMUTABLE and ALWAYS sinkholed, even during temporary bypass!
+                    val blockResult = blocklistMatcher.isBlocked(domain)
+                    val shouldBlock = if (isBypassActive) {
+                        blocklistMatcher.isHardcodedAdultDomain(domain)
+                    } else {
+                        blockResult.isBlocked
+                    }
+
+                    if (shouldBlock) {
+                        val sinkholeResponse = DnsPacketBuilder.buildSinkholeResponse(dnsQuery, blockedIp = "0.0.0.0", isNxDomain = false)
+                        val outPackets = DnsPacketBuilder.wrapDnsResponsePacketsInUdpIp(ipPacket, sinkholeResponse, TUN_MTU)
+                        writePacketsToTun(fos, outPackets)
+                        val blockedCount = _blockedQueries.incrementAndGet()
+                        blockedQueriesCount.value = blockedCount
+                        val blockReason = if (isBypassActive) "Adult Shield Blocklist" else blockResult.reason
+                        logDnsEvent(
+                            domain = domain,
+                            type = "Blocked (0.0.0.0)",
+                            isBlocked = true,
+                            isSafeSearch = false,
+                            reason = "Tier 2 Sinkhole: $blockReason -> 0.0.0.0"
+                        )
+                        statsManager?.recordDnsQuery(isBlocked = true, isSafeSearch = false)
+                        continue
+                    }
+
+                    // 5. Step C: Forward clean query to Upstream Adult-Filtering DNS Resolver asynchronously
+                    scope.launch(sessionJob) {
+                        upstreamSemaphore.withPermit {
+                            forwardUpstreamDns(ipPacket, dnsQuery, fos)
+                        }
+                    }
+                } catch (ioe: IOException) {
+                    if (!coroutineContext.isActive || !_isRunning.value || !pfd.fileDescriptor.valid()) {
+                        Log.i(TAG, "TUN closed during packet write (${ioe.message}); exiting packet loop.")
+                        break
+                    }
+                    Log.w(TAG, "Transient TUN write IOException: ${ioe.message}")
+                } catch (e: Exception) {
+                    if (!coroutineContext.isActive || !_isRunning.value) {
+                        break
+                    }
+                    Log.e(TAG, "Error processing DNS packet in loop", e)
+                    delay(50)
+                }
+            }
+        } finally {
+            try { fis.close() } catch (_: Exception) {}
+            try { fos.close() } catch (_: Exception) {}
+            if (_isRunning.value) {
+                Log.w(TAG, "Packet loop terminated while VPN still marked active; invoking stopVpn().")
+                AppLogger.w(LogCategory.VPN, TAG, "Packet loop exited while active; stopping VPN cleanly")
+                stopVpn()
             }
         }
     }
 
-    /**
-     * Forwards a query to upstream Adult-Filtering DNS resolvers
-     * (Cloudflare Family 1.1.1.3 / CleanBrowsing / AdGuard Family)
-     * using a protected UDP socket that bypasses the local VPN TUN interface.
-     */
-    private fun forwardUpstreamDns(incomingIpPacket: IpUdpPacket, dnsQuery: ParsedDnsQuery, fos: FileOutputStream) {
-        var socket: DatagramSocket? = null
-        try {
-            socket = DatagramSocket()
-            protect(socket) // Critical: socket bypasses VPN interface!
-            socket.soTimeout = 1200 // 1.2s timeout for ultra-responsive fallback
+    private fun buildUpstreamServerList(preferIpv6: Boolean): List<String> {
+        val hasIpv6 = isIpv6ActiveOnNetwork || detectActiveIpv6Connectivity(applicationContext)
+        return when {
+            hasIpv6 && preferIpv6 -> listOf(
+                UPSTREAM_DNS_CLOUDFLARE_IPV6_1,
+                UPSTREAM_DNS_CLOUDFLARE_IPV4_1,
+                UPSTREAM_DNS_CLEANBROWSING_IPV6,
+                UPSTREAM_DNS_CLOUDFLARE_IPV6_2,
+                UPSTREAM_DNS_ADGUARD_FAMILY_IPV6,
+                UPSTREAM_DNS_CLOUDFLARE_IPV4_2,
+                UPSTREAM_DNS_CLEANBROWSING_IPV4
+            )
+            hasIpv6 -> listOf(
+                UPSTREAM_DNS_CLOUDFLARE_IPV4_1,
+                UPSTREAM_DNS_CLOUDFLARE_IPV4_2,
+                UPSTREAM_DNS_CLEANBROWSING_IPV4,
+                UPSTREAM_DNS_ADGUARD_FAMILY_IPV4,
+                UPSTREAM_DNS_CLOUDFLARE_IPV6_1,
+                UPSTREAM_DNS_CLEANBROWSING_IPV6
+            )
+            else -> listOf(
+                UPSTREAM_DNS_CLOUDFLARE_IPV4_1,
+                UPSTREAM_DNS_CLOUDFLARE_IPV4_2,
+                UPSTREAM_DNS_CLEANBROWSING_IPV4,
+                UPSTREAM_DNS_ADGUARD_FAMILY_IPV4
+            )
+        }
+    }
 
-            // Prioritize upstream resolvers based on whether client query arrived via IPv6 or IPv4
-            val upstreamServers = if (incomingIpPacket.isIpv6) {
-                listOf(
-                    UPSTREAM_DNS_CLOUDFLARE_IPV6_1,
-                    UPSTREAM_DNS_CLOUDFLARE_IPV4_1,
-                    UPSTREAM_DNS_CLEANBROWSING_IPV6,
-                    UPSTREAM_DNS_CLOUDFLARE_IPV6_2,
-                    UPSTREAM_DNS_ADGUARD_FAMILY_IPV6,
-                    UPSTREAM_DNS_CLOUDFLARE_IPV4_2,
-                    UPSTREAM_DNS_CLEANBROWSING_IPV4
-                )
-            } else {
-                listOf(
-                    UPSTREAM_DNS_CLOUDFLARE_IPV4_1,
-                    UPSTREAM_DNS_CLOUDFLARE_IPV4_2,
-                    UPSTREAM_DNS_CLEANBROWSING_IPV4,
-                    UPSTREAM_DNS_ADGUARD_FAMILY_IPV4,
-                    UPSTREAM_DNS_CLOUDFLARE_IPV6_1,
-                    UPSTREAM_DNS_CLEANBROWSING_IPV6
-                )
-            }
+    private fun queryProtectedUpstream(
+        queryBytes: ByteArray,
+        expectedQuery: ParsedDnsQuery,
+        upstreamServers: List<String>
+    ): Pair<ByteArray, String>? {
+        for (serverIp in upstreamServers) {
+            if (!_isRunning.value) return null
+            var socket: DatagramSocket? = null
+            try {
+                socket = DatagramSocket()
+                protect(socket) // Critical: socket bypasses VPN interface!
+                val upstreamAddr = InetAddress.getByName(serverIp)
+                val startMs = SystemClock.elapsedRealtime()
+                val deadlineMs = startMs + UPSTREAM_TIMEOUT_MS
+                socket.soTimeout = UPSTREAM_TIMEOUT_MS
 
-            var dnsAnswerPayload: ByteArray? = null
+                val sendPacket = DatagramPacket(queryBytes, queryBytes.size, upstreamAddr, 53)
+                socket.send(sendPacket)
 
-            for (serverIp in upstreamServers) {
-                try {
-                    val startMs = SystemClock.elapsedRealtime()
-                    val upstreamAddr = InetAddress.getByName(serverIp)
-                    val sendPacket = DatagramPacket(dnsQuery.rawQueryBytes, dnsQuery.rawQueryBytes.size, upstreamAddr, 53)
-                    socket.send(sendPacket)
+                val recvBuffer = ByteArray(4096)
+                while (_isRunning.value) {
+                    val remainingMs = (deadlineMs - SystemClock.elapsedRealtime()).toInt()
+                    if (remainingMs <= 0) break
+                    socket.soTimeout = remainingMs
 
-                    val recvBuffer = ByteArray(4096)
                     val recvPacket = DatagramPacket(recvBuffer, recvBuffer.size)
                     socket.receive(recvPacket)
 
-                    // 1. Validate response originates from exact contacted resolver address and port
                     if (recvPacket.address != upstreamAddr || recvPacket.port != 53) {
                         Log.w(TAG, "Discarded spoofed DNS reply from unexpected source: ${recvPacket.address}:${recvPacket.port}")
                         continue
@@ -460,8 +721,7 @@ open class DnsBlockerVpnService : VpnService() {
                     val payload = ByteArray(recvPacket.length)
                     System.arraycopy(recvBuffer, 0, payload, 0, recvPacket.length)
 
-                    // 2. Validate Transaction ID, response flag (QR=1), opcode 0, and question match
-                    if (!DnsPacketParser.validateDnsResponse(payload, dnsQuery)) {
+                    if (!DnsPacketParser.validateDnsResponse(payload, expectedQuery)) {
                         Log.w(TAG, "Discarded malformed or mismatched DNS response from $serverIp")
                         continue
                     }
@@ -469,26 +729,174 @@ open class DnsBlockerVpnService : VpnService() {
                     val rtt = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(1L)
                     _lastUpstreamLatencyMs.value = rtt
                     _activeUpstreamLabel.value = resolverLabelForIp(serverIp)
-
-                    dnsAnswerPayload = payload
-                    break // Succeeded with validated adult-filtered response
-                } catch (e: Exception) {
-                    // Try next resolver in the pool
-                    continue
+                    return payload to serverIp
                 }
+            } catch (_: Exception) {
+                // Try next resolver in the pool
+            } finally {
+                try { socket?.close() } catch (_: Exception) {}
+            }
+        }
+        return null
+    }
+
+    private fun resolveCnameSafeSearchAndReply(
+        incomingIpPacket: IpUdpPacket,
+        clientQuery: ParsedDnsQuery,
+        cnameTarget: String,
+        fos: FileOutputStream
+    ) {
+        try {
+            if (!_isRunning.value) return
+            val qType = clientQuery.question.qType
+            val upstreamQueryId = (upstreamQueryIdGen.getAndIncrement() and 0xFFFF)
+            val syntheticQuery = buildUpstreamDnsQuery(upstreamQueryId, cnameTarget, qType)
+            val servers = buildUpstreamServerList(preferIpv6 = incomingIpPacket.isIpv6)
+            val result = queryProtectedUpstream(syntheticQuery.rawQueryBytes, syntheticQuery, servers)
+
+            var isServFail = false
+            val responsePayload: ByteArray = if (result != null) {
+                val (upstreamBytes, _) = result
+                val extracted = DnsPacketParser.extractFirstAddressRecord(upstreamBytes, qType)
+                if (extracted != null) {
+                    if (qType == DnsRecordType.A) {
+                        safeSearchManager.cacheResolvedVip(cnameTarget, ipv4 = extracted.ip, ttlSeconds = extracted.ttlSeconds)
+                    } else if (qType == DnsRecordType.AAAA) {
+                        safeSearchManager.cacheResolvedVip(cnameTarget, ipv6 = extracted.ip, ttlSeconds = extracted.ttlSeconds)
+                    }
+                    safeSearchManager.rewriteDns(clientQuery) ?: DnsPacketBuilder.buildNoDataResponse(clientQuery)
+                } else if (qType == DnsRecordType.AAAA) {
+                    DnsPacketBuilder.buildNoDataResponse(clientQuery)
+                } else {
+                    isServFail = true
+                    DnsPacketBuilder.buildServFailResponse(clientQuery)
+                }
+            } else if (qType == DnsRecordType.AAAA) {
+                // Never leak unfiltered AAAA if upstream lookup failed; force IPv4 SafeSearch path
+                DnsPacketBuilder.buildNoDataResponse(clientQuery)
+            } else {
+                isServFail = true
+                DnsPacketBuilder.buildServFailResponse(clientQuery)
             }
 
-            if (dnsAnswerPayload != null) {
-                // Wrap response back into IP/UDP packet and deliver to TUN
-                val outPacket = DnsPacketBuilder.wrapDnsResponseInUdpIp(incomingIpPacket, dnsAnswerPayload)
-                synchronized(fos) {
-                    fos.write(outPacket)
+            if (!_isRunning.value) return
+            val outPackets = DnsPacketBuilder.wrapDnsResponsePacketsInUdpIp(incomingIpPacket, responsePayload, TUN_MTU)
+            writePacketsToTun(fos, outPackets)
+
+            if (isServFail) {
+                logDnsEvent(
+                    domain = clientQuery.question.name,
+                    type = "SERVFAIL",
+                    isBlocked = false,
+                    isSafeSearch = false,
+                    reason = "Tier 1 Timeout: SafeSearch CNAME upstream lookup failed -> SERVFAIL"
+                )
+            } else {
+                val safeCount = _safeSearchQueries.incrementAndGet()
+                safeSearchQueriesCount.value = safeCount
+                val vipDescription = safeSearchManager.describeMatch(clientQuery.question.name) ?: cnameTarget
+                logDnsEvent(
+                    domain = clientQuery.question.name,
+                    type = "SafeSearch VIP",
+                    isBlocked = false,
+                    isSafeSearch = true,
+                    reason = "Tier 1: Forced Strict SafeSearch -> $vipDescription"
+                )
+                statsManager?.recordDnsQuery(isBlocked = false, isSafeSearch = true)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "SafeSearch CNAME resolution error: ${e.message}")
+        }
+    }
+
+    private fun buildUpstreamDnsQuery(id: Int, domain: String, qType: Int): ParsedDnsQuery {
+        val out = ByteArrayOutputStream()
+        out.write((id shr 8) and 0xFF)
+        out.write(id and 0xFF)
+        out.write(0x01); out.write(0x00) // Standard query, RD=1
+        out.write(0x00); out.write(0x01) // QDCOUNT=1
+        out.write(0x00); out.write(0x00)
+        out.write(0x00); out.write(0x00)
+        out.write(0x00); out.write(0x00)
+        val clean = domain.lowercase().trimEnd('.')
+        for (label in clean.split('.')) {
+            val bytes = label.toByteArray(Charsets.US_ASCII)
+            out.write(bytes.size)
+            out.write(bytes)
+        }
+        out.write(0x00)
+        out.write((qType shr 8) and 0xFF); out.write(qType and 0xFF)
+        out.write(0x00); out.write(0x01) // QCLASS = IN
+        val raw = out.toByteArray()
+        return ParsedDnsQuery(
+            id = id,
+            isRecursionDesired = true,
+            question = DnsQuestion(name = clean, qType = qType, qClass = 1),
+            rawQueryBytes = raw,
+            questionEndOffset = raw.size
+        )
+    }
+
+    /**
+     * Forwards a query to upstream Adult-Filtering DNS resolvers
+     * (Cloudflare Family 1.1.1.3 / CleanBrowsing / AdGuard Family)
+     * using a fresh protected UDP socket per attempt so late replies never poison subsequent servers.
+     */
+    private fun forwardUpstreamDns(incomingIpPacket: IpUdpPacket, dnsQuery: ParsedDnsQuery, fos: FileOutputStream) {
+        try {
+            if (!_isRunning.value) return
+            val upstreamServers = buildUpstreamServerList(preferIpv6 = incomingIpPacket.isIpv6)
+            val result = queryProtectedUpstream(dnsQuery.rawQueryBytes, dnsQuery, upstreamServers)
+
+            if (!_isRunning.value) return
+
+            if (result != null) {
+                val (dnsAnswerPayload, resolvedIp) = result
+                val resolverLabel = resolverLabelForIp(resolvedIp)
+                val outPackets = DnsPacketBuilder.wrapDnsResponsePacketsInUdpIp(incomingIpPacket, dnsAnswerPayload, TUN_MTU)
+                writePacketsToTun(fos, outPackets)
+
+                val allowedCount = _allowedQueries.incrementAndGet()
+                allowedQueriesCount.value = allowedCount
+                logDnsEvent(
+                    domain = dnsQuery.question.name,
+                    type = "Allowed ($resolvedIp)",
+                    isBlocked = false,
+                    isSafeSearch = false,
+                    reason = "Tier 3 Allowed: Resolved via $resolverLabel"
+                )
+                statsManager?.recordDnsQuery(isBlocked = false, isSafeSearch = false)
+            } else {
+                val servFail = DnsPacketBuilder.buildServFailResponse(dnsQuery)
+                val outPackets = DnsPacketBuilder.wrapDnsResponsePacketsInUdpIp(incomingIpPacket, servFail, TUN_MTU)
+                writePacketsToTun(fos, outPackets)
+                logDnsEvent(
+                    domain = dnsQuery.question.name,
+                    type = "SERVFAIL",
+                    isBlocked = false,
+                    isSafeSearch = false,
+                    reason = "Tier 3 Timeout: All upstream family resolvers timed out -> SERVFAIL"
+                )
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (nowElapsed - lastServFailLogElapsed >= 30_000L) {
+                    lastServFailLogElapsed = nowElapsed
+                    AppLogger.w(
+                        LogCategory.DNS,
+                        TAG,
+                        "All ${upstreamServers.size} upstream resolvers failed/timed out; returned SERVFAIL"
+                    )
                 }
             }
         } catch (e: Exception) {
             Log.w(TAG, "Upstream DNS resolution error: ${e.message}")
-        } finally {
-            socket?.close()
+        }
+    }
+
+    private fun writePacketsToTun(fos: FileOutputStream, packets: List<ByteArray>) {
+        synchronized(fos) {
+            for (packet in packets) {
+                fos.write(packet)
+            }
         }
     }
 
@@ -502,21 +910,48 @@ open class DnsBlockerVpnService : VpnService() {
         } catch (e: Exception) {
             Log.w(TAG, "Error flushing DNS counters on stop", e)
         }
-        Log.i(TAG, "Stopping ShieldGuard DNS Sinkhole...")
-        _isRunning.value = false
-        _downloadSpeedBps.value = 0L
-        _uploadSpeedBps.value = 0L
-        _appDownloadSpeedBps.value = 0L
-        _appUploadSpeedBps.value = 0L
 
-        telemetryJob?.cancel()
-        telemetryJob = null
-        serviceJob?.cancel()
-        serviceJob = null
+        val pfdToClose: ParcelFileDescriptor?
+        synchronized(vpnLifecycleLock) {
+            if (!_isRunning.value && vpnInterface == null && vpnSessionJob == null) {
+                try {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } catch (_: Exception) {
+                }
+                try {
+                    stopSelf()
+                } catch (_: Exception) {
+                }
+                return
+            }
+
+            Log.i(TAG, "Stopping ShieldGuard DNS Sinkhole...")
+            AppLogger.i(
+                LogCategory.VPN,
+                TAG,
+                "Stopping VPN (total=${_totalQueries.get()}, blocked=${_blockedQueries.get()}, safeSearch=${_safeSearchQueries.get()}, allowed=${_allowedQueries.get()})"
+            )
+            _isRunning.value = false
+            _downloadSpeedBps.value = 0L
+            _uploadSpeedBps.value = 0L
+            _appDownloadSpeedBps.value = 0L
+            _appUploadSpeedBps.value = 0L
+
+            telemetryJob?.cancel()
+            telemetryJob = null
+            serviceJob?.cancel()
+            serviceJob = null
+            vpnSessionJob?.cancel()
+            vpnSessionJob = null
+
+            pfdToClose = vpnInterface
+            vpnInterface = null
+        }
+
+        unregisterUnderlyingNetworkCallback()
 
         try {
-            vpnInterface?.close()
-            vpnInterface = null
+            pfdToClose?.close()
         } catch (e: Exception) {
             Log.e(TAG, "Error closing VPN interface", e)
         }
@@ -547,7 +982,7 @@ open class DnsBlockerVpnService : VpnService() {
         statusText: String,
         bigText: String? = null
     ): Notification {
-        createNotificationChannel()
+        ensureNotificationChannel()
 
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -589,6 +1024,12 @@ open class DnsBlockerVpnService : VpnService() {
         }
     }
 
+    private fun ensureNotificationChannel() {
+        if (channelCreated) return
+        createNotificationChannel()
+        channelCreated = true
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -613,6 +1054,22 @@ open class DnsBlockerVpnService : VpnService() {
         private const val TRAFFIC_PREFS_NAME = "zevblock_traffic_daily_prefs"
         private const val NOTIFICATION_ID = 2001
         private const val MAX_RECENT_LOGS = 50
+        private const val TUN_MTU = 1500
+        private const val UPSTREAM_TIMEOUT_MS = 1200
+        private const val TRAFFIC_PERSIST_INTERVAL_MS = 10_000L
+
+        internal fun computeTrafficDelta(rawSample: Long, previousSample: Long): Pair<Long, Long> {
+            if (rawSample < 0L) {
+                return 0L to previousSample
+            }
+            if (previousSample < 0L) {
+                return 0L to rawSample
+            }
+            if (rawSample < previousSample) {
+                return 0L to rawSample
+            }
+            return (rawSample - previousSample) to rawSample
+        }
 
         // Upstream Adult-Filtering Resolvers (Dual-Stack IPv4 & IPv6)
         // Cloudflare Family 1.1.1.3 (Malware + Adult Content Block)
@@ -683,6 +1140,7 @@ open class DnsBlockerVpnService : VpnService() {
         private val _isSessionLogPaused = MutableStateFlow(false)
         val isSessionLogPaused: StateFlow<Boolean> = _isSessionLogPaused.asStateFlow()
 
+        private val recentLogsLock = Any()
         private val _recentLogs = MutableStateFlow<List<DnsLogEntry>>(emptyList())
         val recentLogs: StateFlow<List<DnsLogEntry>> = _recentLogs.asStateFlow()
 
@@ -703,7 +1161,9 @@ open class DnsBlockerVpnService : VpnService() {
         }
 
         fun clearSessionLogs() {
-            _recentLogs.value = emptyList()
+            synchronized(recentLogsLock) {
+                _recentLogs.value = emptyList()
+            }
         }
 
         /**
@@ -725,12 +1185,14 @@ open class DnsBlockerVpnService : VpnService() {
                 isSafeSearchRewritten = isSafeSearch,
                 reason = reason
             )
-            val current = _recentLogs.value.toMutableList()
-            current.add(0, entry)
-            if (current.size > MAX_RECENT_LOGS) {
-                current.removeAt(current.size - 1)
+            synchronized(recentLogsLock) {
+                val current = _recentLogs.value.toMutableList()
+                current.add(0, entry)
+                if (current.size > MAX_RECENT_LOGS) {
+                    current.removeAt(current.size - 1)
+                }
+                _recentLogs.value = current
             }
-            _recentLogs.value = current
         }
 
         /**
@@ -776,13 +1238,24 @@ open class DnsBlockerVpnService : VpnService() {
 
             val blockRes = blocklistMatcher.isBlocked(clean)
             if (blockRes.isBlocked) {
-                return DomainLookupOutcome(
-                    domain = clean,
-                    category = DomainCategory.CUSTOM_RULE,
-                    title = "Custom User Rule",
-                    detail = "Blocked via 0.0.0.0 sinkhole unless Temporary Bypass or removal completes.",
-                    isEditable = true
-                )
+                val isCustomRule = blockRes.reason == "Custom User Blocklist"
+                return if (isCustomRule) {
+                    DomainLookupOutcome(
+                        domain = clean,
+                        category = DomainCategory.CUSTOM_RULE,
+                        title = "Custom User Rule",
+                        detail = "Blocked via 0.0.0.0 sinkhole unless Temporary Bypass or removal completes.",
+                        isEditable = true
+                    )
+                } else {
+                    DomainLookupOutcome(
+                        domain = clean,
+                        category = DomainCategory.ADULT_SHIELD,
+                        title = "Built-in Tracker & Ad Shield",
+                        detail = "Blocked via local 0.0.0.0 sinkhole (${blockRes.matchedRule ?: clean}).",
+                        isEditable = false
+                    )
+                }
             }
 
             return DomainLookupOutcome(
@@ -893,6 +1366,10 @@ open class DnsBlockerVpnService : VpnService() {
 
         fun stop(context: Context) {
             try {
+                if (!_isRunning.value) {
+                    context.stopService(Intent(context, DnsBlockerVpnService::class.java))
+                    return
+                }
                 val intent = Intent(context, DnsBlockerVpnService::class.java).apply {
                     action = ACTION_STOP
                 }

@@ -56,10 +56,23 @@ class NsfwContentDetector {
     private val customKeywords = HashSet<String>()
     private val customKeywordRegexCache = ConcurrentHashMap<String, Regex>()
 
+    private val explicitTldHostRegex = Regex(
+        """(?i)(?:^|[\s=+]|://)[a-z0-9-]+(?:\.[a-z0-9-]+)*(\.(?:xxx|adult|porn|sex|sexy|cam|tube))(?=$|[/:\?#&\s"'(),;])"""
+    )
+
+    // Stem prefixes that intentionally match inflections (e.g., masturbate/masturbation, freeporn)
+    private val prefixStemKeywords = setOf("masturbat")
+
     private val precompiledRegexes: Map<String, Regex> by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         nsfwKeywords
-            .filter { it.length <= 5 && !it.startsWith("r/") }
-            .associateWith { Regex("""(?i)(^|[^a-z0-9])${Regex.escape(it)}([^a-z0-9]|$)""") }
+            .filter { it != "porn" && it != "porno" }
+            .associateWith { kw ->
+                if (kw in prefixStemKeywords) {
+                    Regex("""(?i)(^|[^a-z0-9])${Regex.escape(kw)}""")
+                } else {
+                    Regex("""(?i)(^|[^a-z0-9])${Regex.escape(kw)}([^a-z0-9]|$)""")
+                }
+            }
     }
 
     var isEnabled: Boolean = true
@@ -102,16 +115,15 @@ class NsfwContentDetector {
 
         val decoded = tryDecode(candidate).lowercase().trim()
 
-        // 1. Check Explicit TLDs
-        for (tld in explicitTlds) {
-            if (decoded.contains(tld)) {
-                return NsfwDetectionResult(
-                    isNsfw = true,
-                    matchedTerm = tld,
-                    category = "Explicit TLD",
-                    original = candidate
-                )
-            }
+        // 1. Check Explicit TLDs at real hostname/TLD boundaries (avoid matching cambridge.org, camera.com, etc.)
+        val matchedTld = matchExplicitTld(decoded)
+        if (matchedTld != null) {
+            return NsfwDetectionResult(
+                isNsfw = true,
+                matchedTerm = matchedTld,
+                category = "Explicit TLD",
+                original = candidate
+            )
         }
 
         // 2. Check Explicit URL Path Segments
@@ -158,6 +170,30 @@ class NsfwContentDetector {
         return NsfwDetectionResult(isNsfw = false, matchedTerm = null, category = "Clean", original = candidate)
     }
 
+    private fun matchExplicitTld(decoded: String): String? {
+        // Check URL authority directly if scheme is present
+        val schemeIdx = decoded.indexOf("://")
+        if (schemeIdx != -1) {
+            val afterScheme = decoded.substring(schemeIdx + 3)
+            val endAuth = afterScheme.indexOfAny(charArrayOf('/', '?', '#', ' '))
+            var host = if (endAuth == -1) afterScheme else afterScheme.substring(0, endAuth)
+            val atIdx = host.lastIndexOf('@')
+            if (atIdx != -1) host = host.substring(atIdx + 1)
+            val colonIdx = host.indexOf(':')
+            if (colonIdx != -1) host = host.substring(0, colonIdx)
+            host = host.trimEnd('.')
+            for (tld in explicitTlds) {
+                if (host.endsWith(tld) && host.length > tld.length) {
+                    return tld
+                }
+            }
+        }
+
+        // Also catch domain tokens in plain hostnames, search queries, or text
+        val match = explicitTldHostRegex.find(decoded)
+        return match?.groupValues?.getOrNull(1)
+    }
+
     private fun containsWordOrPattern(text: String, keyword: String): Boolean {
         // Fast direct check
         if (!text.contains(keyword)) return false
@@ -167,17 +203,11 @@ class NsfwContentDetector {
             return true
         }
 
-        // For words with length <= 5 or short terms (e.g. "anal", "dick", "sex", "xxx", "cum"),
-        // enforce word boundaries so harmless words like "analysis", "canal", "essex", "document" are not falsely flagged.
-        if (keyword.length <= 5 && !keyword.startsWith("r/")) {
-            val regex = precompiledRegexes[keyword]
-                ?: customKeywordRegexCache.computeIfAbsent(keyword) {
-                    Regex("""(?i)(^|[^a-z0-9])${Regex.escape(it)}([^a-z0-9]|$)""")
-                }
-            return regex.containsMatchIn(text)
-        }
-
-        return true
+        val regex = precompiledRegexes[keyword]
+            ?: customKeywordRegexCache.computeIfAbsent(keyword) {
+                Regex("""(?i)(^|[^a-z0-9])${Regex.escape(it)}([^a-z0-9]|$)""")
+            }
+        return regex.containsMatchIn(text)
     }
 
     private fun extractSearchQuery(url: String): String? {

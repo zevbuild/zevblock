@@ -5,20 +5,20 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import com.zevbuild.zevblock.core.diagnostics.AppLogger
+import com.zevbuild.zevblock.core.diagnostics.LogCategory
 import java.security.KeyStore
-import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 /**
  * CryptoKeyManager provides hardware-backed cryptographic protection using the Android Keystore.
  * Features:
  * 1. AES-256-GCM authenticated encryption for sensitive secrets (e.g. partner TOTP secrets).
  * 2. Secure storage and generation of 256-bit device integrity HMAC keys.
- * 3. Graceful fallback for local JVM/Robolectric unit testing environments where AndroidKeyStore provider is absent.
+ * 3. Graceful software fallback strictly scoped to JVM/Robolectric unit testing environments.
  */
 object CryptoKeyManager {
 
@@ -26,7 +26,6 @@ object CryptoKeyManager {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS_MASTER = "zevblock_master_secret_key"
     private const val GCM_TAG_LENGTH_BITS = 128
-    private const val GCM_IV_LENGTH_BYTES = 12
 
     @Volatile
     private var isKeystoreAvailable: Boolean? = null
@@ -34,30 +33,45 @@ object CryptoKeyManager {
     @Volatile
     private var jvmFallbackKey: SecretKey? = null
 
+    private fun isJvmTestEnvironment(): Boolean {
+        val fingerprint = Build.FINGERPRINT ?: ""
+        val hardware = Build.HARDWARE ?: ""
+        val vmName = System.getProperty("java.vm.name") ?: ""
+        return fingerprint.equals("robolectric", ignoreCase = true) ||
+            hardware.equals("robolectric", ignoreCase = true) ||
+            !vmName.contains("Dalvik", ignoreCase = true)
+    }
+
     /**
      * Checks whether AndroidKeyStore is available on the current runtime.
+     * Transient failures are never permanently cached so Keystore recovery is always possible.
      */
     fun hasAndroidKeyStore(): Boolean {
-        isKeystoreAvailable?.let { return it }
-        val available = try {
+        if (isKeystoreAvailable == true) return true
+        return try {
             val ks = KeyStore.getInstance(ANDROID_KEYSTORE)
             ks.load(null)
+            isKeystoreAvailable = true
             true
         } catch (t: Throwable) {
-            Log.w(TAG, "AndroidKeyStore unavailable; using secure software crypto fallback (JVM test mode)", t)
+            Log.w(TAG, "AndroidKeyStore unavailable on current runtime", t)
             false
         }
-        isKeystoreAvailable = available
-        return available
     }
 
     /**
      * Retrieves or generates the master AES-256 GCM key.
+     * Never falls back to an ephemeral in-memory key on real Android devices.
      */
     @Synchronized
-    private fun getOrCreateMasterKey(): SecretKey {
+    private fun getOrCreateMasterKey(createIfMissing: Boolean = true): SecretKey? {
         if (!hasAndroidKeyStore()) {
+            if (!isJvmTestEnvironment()) {
+                AppLogger.e(LogCategory.SECURITY, TAG, "AndroidKeyStore unavailable on Android device")
+                return null
+            }
             jvmFallbackKey?.let { return it }
+            if (!createIfMissing) return null
             val keyGen = KeyGenerator.getInstance("AES")
             keyGen.init(256)
             val key = keyGen.generateKey()
@@ -73,7 +87,11 @@ object CryptoKeyManager {
             if (keyEntry != null) {
                 return keyEntry.secretKey
             }
+            AppLogger.e(LogCategory.SECURITY, TAG, "Keystore alias exists but entry is unusable")
+            return null
         }
+
+        if (!createIfMissing) return null
 
         val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val spec = KeyGenParameterSpec.Builder(
@@ -92,18 +110,16 @@ object CryptoKeyManager {
 
     /**
      * Encrypts plaintext data using AES-256-GCM.
-     * Returns Base64-encoded string formatted as: "IV_BASE64:CIPHERTEXT_BASE64"
+     * Returns Base64-encoded string formatted as: "IV_BASE64:CIPHERTEXT_BASE64", or null on failure.
      */
-    fun encrypt(plaintext: String): String {
-        val masterKey = getOrCreateMasterKey()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, masterKey)
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
-
-        val ivBase64 = Base64.encodeToString(iv, Base64.NO_WRAP)
-        val cipherBase64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-        return "$ivBase64:$cipherBase64"
+    fun encrypt(plaintext: String): String? {
+        return try {
+            encryptBytes(plaintext.toByteArray(Charsets.UTF_8))
+        } catch (t: Throwable) {
+            Log.e(TAG, "Encryption failed", t)
+            AppLogger.e(LogCategory.SECURITY, TAG, "String encryption failed", t)
+            null
+        }
     }
 
     /**
@@ -111,6 +127,40 @@ object CryptoKeyManager {
      * Returns the plaintext string, or null if decryption fails (fails closed).
      */
     fun decrypt(encryptedPayload: String): String? {
+        val decryptedBytes = decryptBytes(encryptedPayload) ?: return null
+        return try {
+            String(decryptedBytes, Charsets.UTF_8)
+        } catch (t: Throwable) {
+            Log.e(TAG, "UTF-8 decode failed after decryption", t)
+            null
+        }
+    }
+
+    /**
+     * Encrypts arbitrary raw bytes using AES-256-GCM, or returns null on failure.
+     */
+    fun encryptBytes(rawBytes: ByteArray): String? {
+        return try {
+            val masterKey = getOrCreateMasterKey(createIfMissing = true) ?: return null
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, masterKey)
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(rawBytes)
+
+            val ivBase64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+            val cipherBase64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
+            "$ivBase64:$cipherBase64"
+        } catch (t: Throwable) {
+            Log.e(TAG, "Raw bytes encryption failed", t)
+            AppLogger.e(LogCategory.SECURITY, TAG, "Encryption failed", t)
+            null
+        }
+    }
+
+    /**
+     * Decrypts arbitrary raw bytes, or returns null if decryption fails (fails closed).
+     */
+    fun decryptBytes(encryptedPayload: String): ByteArray? {
         return try {
             val parts = encryptedPayload.split(":")
             if (parts.size != 2) {
@@ -121,53 +171,15 @@ object CryptoKeyManager {
             val iv = Base64.decode(parts[0], Base64.NO_WRAP)
             val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
 
-            val masterKey = getOrCreateMasterKey()
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            val spec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
-            cipher.init(Cipher.DECRYPT_MODE, masterKey, spec)
-
-            val decryptedBytes = cipher.doFinal(ciphertext)
-            String(decryptedBytes, Charsets.UTF_8)
-        } catch (t: Throwable) {
-            Log.e(TAG, "Decryption failed! Payload may be tampered or key invalidated.", t)
-            null
-        }
-    }
-
-    /**
-     * Encrypts arbitrary raw bytes.
-     */
-    fun encryptBytes(rawBytes: ByteArray): String {
-        val masterKey = getOrCreateMasterKey()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, masterKey)
-        val iv = cipher.iv
-        val ciphertext = cipher.doFinal(rawBytes)
-
-        val ivBase64 = Base64.encodeToString(iv, Base64.NO_WRAP)
-        val cipherBase64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP)
-        return "$ivBase64:$cipherBase64"
-    }
-
-    /**
-     * Decrypts arbitrary raw bytes.
-     */
-    fun decryptBytes(encryptedPayload: String): ByteArray? {
-        return try {
-            val parts = encryptedPayload.split(":")
-            if (parts.size != 2) return null
-
-            val iv = Base64.decode(parts[0], Base64.NO_WRAP)
-            val ciphertext = Base64.decode(parts[1], Base64.NO_WRAP)
-
-            val masterKey = getOrCreateMasterKey()
+            val masterKey = getOrCreateMasterKey(createIfMissing = false) ?: return null
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             val spec = GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv)
             cipher.init(Cipher.DECRYPT_MODE, masterKey, spec)
 
             cipher.doFinal(ciphertext)
         } catch (t: Throwable) {
-            Log.e(TAG, "Raw bytes decryption failed", t)
+            Log.e(TAG, "Decryption failed! Payload may be tampered or key invalidated.", t)
+            AppLogger.e(LogCategory.SECURITY, TAG, "Decryption failed; failing closed", t)
             null
         }
     }

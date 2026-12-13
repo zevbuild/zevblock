@@ -20,6 +20,7 @@ import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.system.exitProcess
 
 data class DiagnosticLogEntry(
@@ -45,10 +46,21 @@ object CrashGuardManager {
     private const val MAX_DIAGNOSTIC_LOGS = 25
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val idGenerator = AtomicLong(System.currentTimeMillis() * 1000L)
+    private val logGeneration = AtomicLong(0L)
+    private val stateLock = Any()
+    private val diskLock = Any()
+    private val installLock = Any()
 
     @Volatile
     private var isInstalled = false
+
+    @Volatile
+    private var persistedLogsLoaded = false
+
+    @Volatile
     private var appContext: Context? = null
+
     private var defaultHandler: Thread.UncaughtExceptionHandler? = null
 
     private val _diagnosticLogs = MutableStateFlow<List<DiagnosticLogEntry>>(emptyList())
@@ -62,21 +74,39 @@ object CrashGuardManager {
 
     private val processStartElapsedMs = SystemClock.elapsedRealtime()
 
-    fun install(context: Context) {
-        if (isInstalled) return
-        synchronized(this) {
-            if (isInstalled) return
-            appContext = context.applicationContext
-            defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+    /**
+     * Safely initializes application context and [AppLogger] for background services
+     * and broadcast receivers (e.g., on boot) even before an Activity is created.
+     */
+    fun initContext(context: Context) {
+        val resolved = context.applicationContext ?: context
+        var shouldLoad = false
+        synchronized(installLock) {
+            if (appContext == null) {
+                appContext = resolved
+            }
+            if (!persistedLogsLoaded) {
+                shouldLoad = true
+            }
+        }
+        AppLogger.init(resolved)
+        if (shouldLoad) {
+            ioScope.launch {
+                loadPersistedLogsOnce()
+            }
+        }
+    }
 
+    fun install(context: Context) {
+        initContext(context)
+        if (isInstalled) return
+        synchronized(installLock) {
+            if (isInstalled) return
+            defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
             Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
                 handleUncaughtException(thread, throwable)
             }
-
             isInstalled = true
-            ioScope.launch {
-                loadPersistedLogs()
-            }
         }
     }
 
@@ -84,6 +114,7 @@ object CrashGuardManager {
         val duration = (SystemClock.elapsedRealtime() - activityStartElapsedMs).coerceAtLeast(1L)
         _lastStartupDurationMs.value = duration
         Log.i(TAG, "MainActivity interactive startup completed in ${duration}ms")
+        AppLogger.i(LogCategory.SYSTEM, TAG, "MainActivity interactive startup completed in ${duration}ms")
     }
 
     fun coroutineExceptionHandler(source: String): CoroutineExceptionHandler {
@@ -97,34 +128,59 @@ object CrashGuardManager {
         throwable: Throwable,
         autoRecovered: Boolean = true
     ) {
-        Log.e(TAG, "CrashGuard intercepted error in [$source]: ${throwable.message}", throwable)
+        val cleanSource = AppLogger.sanitizeTag(source)
+        val cleanSummary = AppLogger.sanitize(
+            "${throwable.javaClass.simpleName}: ${throwable.message ?: "Unexpected error"}"
+        )
+        val cleanTrace = AppLogger.sanitize(extractShortStackTrace(throwable))
+
+        AppLogger.e(
+            LogCategory.SYSTEM,
+            TAG,
+            "Handled error in [$cleanSource] (autoRecovered=$autoRecovered): ${throwable.javaClass.simpleName}",
+            throwable
+        )
+
         val entry = DiagnosticLogEntry(
+            id = idGenerator.incrementAndGet(),
             timestampFormatted = formatTimestamp(System.currentTimeMillis()),
-            source = source,
-            summary = "${throwable.javaClass.simpleName}: ${throwable.message ?: "Unexpected error"}",
-            stackTrace = extractShortStackTrace(throwable),
+            source = cleanSource,
+            summary = cleanSummary,
+            stackTrace = cleanTrace,
             autoRecovered = autoRecovered
         )
-        appendEntry(entry)
+        appendEntry(entry, persistSync = false)
     }
 
     fun recordServiceRecovery(source: String, detail: String) {
-        Log.i(TAG, "CrashGuard service recovery [$source]: $detail")
+        val cleanSource = AppLogger.sanitizeTag(source)
+        val cleanDetail = AppLogger.sanitize(detail)
+        AppLogger.w(LogCategory.SYSTEM, TAG, "Service recovery [$cleanSource]: $cleanDetail")
+
         val entry = DiagnosticLogEntry(
+            id = idGenerator.incrementAndGet(),
             timestampFormatted = formatTimestamp(System.currentTimeMillis()),
-            source = source,
-            summary = detail,
+            source = cleanSource,
+            summary = cleanDetail,
             stackTrace = "Auto-recovered safely without interrupting user session.",
             autoRecovered = true
         )
-        appendEntry(entry)
+        appendEntry(entry, persistSync = false)
     }
 
     fun clearLogs() {
-        _diagnosticLogs.value = emptyList()
-        _autoRecoveryCount.value = 0
+        val generation: Long
+        synchronized(stateLock) {
+            _diagnosticLogs.value = emptyList()
+            _autoRecoveryCount.value = 0
+            generation = logGeneration.incrementAndGet()
+        }
         ioScope.launch {
-            getPrefs()?.edit()?.remove(KEY_LOGS_JSON)?.apply()
+            synchronized(diskLock) {
+                if (logGeneration.get() == generation) {
+                    getPrefs()?.edit()?.remove(KEY_LOGS_JSON)?.commit()
+                }
+            }
         }
     }
 
@@ -134,7 +190,7 @@ object CrashGuardManager {
             val usedMb = (runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)
             val maxMb = runtime.maxMemory() / (1024 * 1024)
             "${usedMb}MB / ${maxMb}MB"
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             "Normal"
         }
     }
@@ -151,35 +207,71 @@ object CrashGuardManager {
                 appendLine("No crashes or service errors recorded. All systems healthy.")
             } else {
                 for (item in logs) {
-                    appendLine("- [${item.timestampFormatted}] [${item.source}] ${item.summary}")
+                    val statusTag = if (item.autoRecovered) "RECOVERED" else "FATAL"
+                    appendLine("- [${item.timestampFormatted}] [$statusTag] [${item.source}] ${item.summary}")
                     appendLine("  ${item.stackTrace.replace("\n", " | ")}")
                 }
             }
         }
     }
 
-    private fun handleUncaughtException(thread: Thread, throwable: Throwable) {
-        try {
-            val isMainThread = thread.name == "main" || thread.id == 1L
-            recordHandledException(
-                source = "Thread:${thread.name}",
-                throwable = throwable,
-                autoRecovered = !isMainThread
-            )
-            // Persist synchronously if possible before exit
-            saveLogsNow(_diagnosticLogs.value)
+    internal fun handleUncaughtExceptionForTesting(
+        thread: Thread,
+        throwable: Throwable
+    ) {
+        processUncaughtException(thread, throwable, allowProcessKill = false)
+    }
 
-            // If a background worker thread threw an uncaught exception, swallow and auto-recover
-            // so the user's foreground Activity never crashes!
+    private fun handleUncaughtException(thread: Thread, throwable: Throwable) {
+        processUncaughtException(thread, throwable, allowProcessKill = true)
+    }
+
+    private fun processUncaughtException(
+        thread: Thread,
+        throwable: Throwable,
+        allowProcessKill: Boolean
+    ) {
+        val isMainThread = thread.name == "main" || thread.id == 1L
+        try {
+            val cleanSummary = AppLogger.sanitize(
+                "FATAL THREAD TERMINATION (${thread.name}): ${throwable.javaClass.simpleName}: ${throwable.message ?: "Uncaught exception"}"
+            )
+            val cleanTrace = AppLogger.sanitize(
+                "Fatal thread termination: thread '${thread.name}' (id=${thread.id}) terminated.\n${extractShortStackTrace(throwable)}"
+            )
+
+            AppLogger.e(
+                LogCategory.SYSTEM,
+                TAG,
+                "Fatal thread termination on '${thread.name}' (main=$isMainThread): ${throwable.javaClass.simpleName}",
+                throwable
+            )
+
+            // Uncaught exceptions terminate the throwing thread permanently; never mark dead threads as auto-recovered.
+            val entry = DiagnosticLogEntry(
+                id = idGenerator.incrementAndGet(),
+                timestampFormatted = formatTimestamp(System.currentTimeMillis()),
+                source = AppLogger.sanitizeTag("Thread:${thread.name}"),
+                summary = cleanSummary,
+                stackTrace = cleanTrace,
+                autoRecovered = false
+            )
+            appendEntry(entry, persistSync = true)
+            AppLogger.flush(300L)
+
             if (!isMainThread) {
-                Log.w(TAG, "Swallowed uncaught background thread exception on ${thread.name} to prevent app crash.")
+                Log.e(
+                    TAG,
+                    "Fatal thread termination on background thread '${thread.name}'. Recorded as unrecovered; keeping process alive."
+                )
                 return
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error inside CrashGuard uncaught handler", e)
         }
 
-        // Delegate fatal main-thread errors to default OS handler or terminate cleanly
+        if (!allowProcessKill) return
+
         val fallback = defaultHandler
         if (fallback != null) {
             fallback.uncaughtException(thread, throwable)
@@ -189,44 +281,96 @@ object CrashGuardManager {
         }
     }
 
-    private fun appendEntry(entry: DiagnosticLogEntry) {
-        val updated = listOf(entry) + _diagnosticLogs.value.take(MAX_DIAGNOSTIC_LOGS - 1)
-        _diagnosticLogs.value = updated
-        if (entry.autoRecovered) {
+    private fun appendEntry(entry: DiagnosticLogEntry, persistSync: Boolean) {
+        val generation: Long
+        synchronized(stateLock) {
+            val updated = (listOf(entry) + _diagnosticLogs.value).take(MAX_DIAGNOSTIC_LOGS)
+            _diagnosticLogs.value = updated
             _autoRecoveryCount.value = updated.count { it.autoRecovered }
+            generation = logGeneration.incrementAndGet()
         }
-        ioScope.launch {
-            saveLogsNow(updated)
-        }
-    }
 
-    private fun loadPersistedLogs() {
-        try {
-            val prefs = getPrefs() ?: return
-            val raw = prefs.getString(KEY_LOGS_JSON, null) ?: return
-            val arr = JSONArray(raw)
-            val list = ArrayList<DiagnosticLogEntry>(arr.length())
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                list.add(
-                    DiagnosticLogEntry(
-                        id = obj.optLong("id", System.currentTimeMillis() + i),
-                        timestampFormatted = obj.optString("ts", ""),
-                        source = obj.optString("src", "System"),
-                        summary = obj.optString("sum", ""),
-                        stackTrace = obj.optString("trace", ""),
-                        autoRecovered = obj.optBoolean("rec", true)
-                    )
-                )
+        if (persistSync) {
+            saveLatestLogsLocked(expectedGeneration = null)
+        } else {
+            ioScope.launch {
+                saveLatestLogsLocked(expectedGeneration = generation)
             }
-            _diagnosticLogs.value = list
-            _autoRecoveryCount.value = list.count { it.autoRecovered }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to load persisted diagnostic logs", e)
         }
     }
 
-    private fun saveLogsNow(logs: List<DiagnosticLogEntry>) {
+    private fun loadPersistedLogsOnce() {
+        synchronized(diskLock) {
+            if (persistedLogsLoaded) return
+            try {
+                val prefs = getPrefs() ?: return
+                val raw = prefs.getString(KEY_LOGS_JSON, null)
+                persistedLogsLoaded = true
+                if (raw.isNullOrBlank()) {
+                    val preInitSnapshot = synchronized(stateLock) { _diagnosticLogs.value }
+                    if (preInitSnapshot.isNotEmpty()) {
+                        writeLogsToPrefsLocked(preInitSnapshot)
+                    }
+                    return
+                }
+
+                val arr = JSONArray(raw)
+                val loaded = ArrayList<DiagnosticLogEntry>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    loaded.add(
+                        DiagnosticLogEntry(
+                            id = obj.optLong("id", idGenerator.incrementAndGet()),
+                            timestampFormatted = obj.optString("ts", ""),
+                            source = AppLogger.sanitizeTag(obj.optString("src", "System")),
+                            summary = AppLogger.sanitize(obj.optString("sum", "")),
+                            stackTrace = AppLogger.sanitize(obj.optString("trace", "")),
+                            autoRecovered = obj.optBoolean("rec", true)
+                        )
+                    )
+                }
+
+                var hasPreInitEntries = false
+                synchronized(stateLock) {
+                    val current = _diagnosticLogs.value
+                    hasPreInitEntries = current.isNotEmpty()
+                    val merged = LinkedHashMap<Long, DiagnosticLogEntry>(current.size + loaded.size)
+                    for (item in current) {
+                        merged[item.id] = item
+                    }
+                    for (item in loaded) {
+                        merged.putIfAbsent(item.id, item)
+                    }
+                    val finalLogs = merged.values.take(MAX_DIAGNOSTIC_LOGS)
+                    _diagnosticLogs.value = finalLogs
+                    _autoRecoveryCount.value = finalLogs.count { it.autoRecovered }
+                    logGeneration.incrementAndGet()
+                }
+
+                if (hasPreInitEntries) {
+                    writeLogsToPrefsLocked(_diagnosticLogs.value)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to load persisted diagnostic logs", e)
+            }
+        }
+    }
+
+    private fun saveLatestLogsLocked(expectedGeneration: Long?) {
+        synchronized(diskLock) {
+            val snapshot: List<DiagnosticLogEntry>
+            synchronized(stateLock) {
+                if (expectedGeneration != null && logGeneration.get() != expectedGeneration) {
+                    // A newer state mutation already happened (and scheduled/completed its own write).
+                    return
+                }
+                snapshot = _diagnosticLogs.value
+            }
+            writeLogsToPrefsLocked(snapshot)
+        }
+    }
+
+    private fun writeLogsToPrefsLocked(logs: List<DiagnosticLogEntry>) {
         try {
             val prefs = getPrefs() ?: return
             val arr = JSONArray()
@@ -247,6 +391,27 @@ object CrashGuardManager {
         }
     }
 
+    internal fun resetForTesting(clearContext: Boolean = false) {
+        val gen: Long
+        synchronized(stateLock) {
+            _diagnosticLogs.value = emptyList()
+            _autoRecoveryCount.value = 0
+            gen = logGeneration.incrementAndGet()
+        }
+        synchronized(diskLock) {
+            if (logGeneration.get() == gen) {
+                getPrefs()?.edit()?.remove(KEY_LOGS_JSON)?.commit()
+            }
+            persistedLogsLoaded = false
+        }
+        if (clearContext) {
+            synchronized(installLock) {
+                appContext = null
+                isInstalled = false
+            }
+        }
+    }
+
     private fun getPrefs(): SharedPreferences? {
         return appContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
@@ -259,7 +424,7 @@ object CrashGuardManager {
                 .lineSequence()
                 .take(5)
                 .joinToString("\n")
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             throwable.toString()
         }
     }
@@ -267,7 +432,7 @@ object CrashGuardManager {
     private fun formatTimestamp(ms: Long): String {
         return try {
             SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ms))
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             ""
         }
     }

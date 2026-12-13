@@ -1,6 +1,7 @@
 package com.zevbuild.zevblock.accessibility
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -12,6 +13,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -19,9 +21,13 @@ import com.zevbuild.zevblock.R
 import com.zevbuild.zevblock.core.accessibility.BrowserUrlExtractor
 import com.zevbuild.zevblock.core.accessibility.NsfwContentDetector
 import com.zevbuild.zevblock.core.accessibility.SettingsTamperGuard
+import com.zevbuild.zevblock.core.diagnostics.AppLogger
 import com.zevbuild.zevblock.core.diagnostics.CrashGuardManager
+import com.zevbuild.zevblock.core.diagnostics.LogCategory
 import com.zevbuild.zevblock.core.prefs.ZevBlockPreferences
+import com.zevbuild.zevblock.core.rules.CustomShieldRuleManager
 import com.zevbuild.zevblock.core.security.TamperLockManager
+import com.zevbuild.zevblock.core.stats.ProtectionStatsManager
 import com.zevbuild.zevblock.ui.overlay.OverlayManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,11 +37,11 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * ShieldAccessibilityService:
  * Real-time window content scraper and anti-tamper enforcement service.
- * - Extracts URLs and search terms from Chrome, Firefox, Brave, and Edge address bars.
+ * - Extracts URLs and search terms from 30+ mobile browsers.
  * - Detects NSFW keywords, adult URLs, and explicit search queries.
  * - Blocks Incognito / Private browsing windows.
- * - Intercepts unauthorized access to com.android.settings (App Info, Accessibility, VPN, Device Admin).
- * - Displays non-intrusive heads-up warning alerts for vulgar keywords in chat apps without interrupting conversation.
+ * - Intercepts unauthorized access to System Settings and Package Installer uninstall dialogs.
+ * - Displays non-intrusive throttled heads-up warnings for explicit keywords in chat apps.
  * - Triggers GLOBAL_ACTION_BACK with a Jetpack Compose security warning overlay for browsers and settings.
  */
 class ShieldAccessibilityService : AccessibilityService() {
@@ -47,28 +53,47 @@ class ShieldAccessibilityService : AccessibilityService() {
     private var lastChatWarningTime = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastKeywords: Set<String>? = null
+
+    @Volatile
+    private var dependenciesInitialized = false
+
     private var pendingPackageName: String? = null
     private val scanRunnable = Runnable {
         val pkg = pendingPackageName ?: return@Runnable
         scanWindow(pkg)
     }
 
+    private var pendingSettingsPackageName: String? = null
+    private val settingsScanRunnable = Runnable {
+        val pkg = pendingSettingsPackageName ?: return@Runnable
+        scanWindow(pkg)
+    }
+
     private fun ensureDependencies() {
-        ZevBlockPreferences.applyFromStorage(applicationContext)
-        val tamperLockManager = TamperLockManager(applicationContext)
-        if (statsManager == null) {
-            statsManager = com.zevbuild.zevblock.core.stats.ProtectionStatsManager(
-                applicationContext,
-                tamperLockManager
-            )
+        if (dependenciesInitialized && statsManager != null && customRuleManager != null) {
+            return
         }
-        if (customRuleManager == null) {
-            customRuleManager = com.zevbuild.zevblock.core.rules.CustomShieldRuleManager(
-                applicationContext,
-                tamperLockManager,
-                com.zevbuild.zevblock.vpn.DnsBlockerVpnService.blocklistMatcher,
-                nsfwContentDetector
-            )
+        synchronized(this) {
+            if (dependenciesInitialized && statsManager != null && customRuleManager != null) {
+                return
+            }
+            val appCtx = applicationContext
+            AppLogger.init(appCtx)
+            CrashGuardManager.initContext(appCtx)
+            ZevBlockPreferences.applyFromStorage(appCtx)
+            val tamperLockManager = TamperLockManager(appCtx)
+            if (statsManager == null) {
+                statsManager = ProtectionStatsManager.getInstance(appCtx, tamperLockManager)
+            }
+            if (customRuleManager == null) {
+                customRuleManager = CustomShieldRuleManager(
+                    appCtx,
+                    tamperLockManager,
+                    com.zevbuild.zevblock.vpn.DnsBlockerVpnService.blocklistMatcher,
+                    nsfwContentDetector
+                )
+            }
+            dependenciesInitialized = true
         }
     }
 
@@ -77,6 +102,7 @@ class ShieldAccessibilityService : AccessibilityService() {
         ensureDependencies()
         _isServiceActive.value = true
         Log.i(TAG, "ShieldAccessibilityService successfully connected and active.")
+        AppLogger.i(LogCategory.ACCESSIBILITY, TAG, "Accessibility shield connected")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -89,7 +115,7 @@ class ShieldAccessibilityService : AccessibilityService() {
 
         ensureDependencies()
 
-        // Call nsfwContentDetector.setCustomKeywords() only when the keyword set actually changed
+        // Sync custom keywords only when the keyword set actually changed
         customRuleManager?.let {
             val currentKeywords = it.customKeywords.value
             if (currentKeywords != lastKeywords) {
@@ -98,7 +124,20 @@ class ShieldAccessibilityService : AccessibilityService() {
             }
         }
 
-        // Keep the messaging-app typing check immediate (it is cheap)
+        // Settings & PackageInstaller tamper events must never be dropped or delayed by 600ms
+        if (SettingsTamperGuard.SETTINGS_PACKAGES.contains(packageName)) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                mainHandler.removeCallbacks(settingsScanRunnable)
+                scanWindow(packageName)
+            } else {
+                pendingSettingsPackageName = packageName
+                mainHandler.removeCallbacks(settingsScanRunnable)
+                mainHandler.postDelayed(settingsScanRunnable, SETTINGS_DEBOUNCE_MS)
+            }
+            return
+        }
+
+        // Keep messaging-app typing check immediate, with stats/logs strictly inside 4s throttle
         if (isNsfwFilterEnabled && isChatWarningEnabled && isMessagingApp(packageName)) {
             try {
                 val isBypassActive = TamperLockManager.isBypassActive(this)
@@ -110,14 +149,7 @@ class ShieldAccessibilityService : AccessibilityService() {
                             val nsfwResult = nsfwContentDetector.analyze(typed)
                             val shouldWarn = if (isBypassActive) nsfwResult.category != "Custom Blocked Keyword" else true
                             if (nsfwResult.isNsfw && shouldWarn) {
-                                Log.w(TAG, "Vulgar keyword in $packageName typing event: '${nsfwResult.matchedTerm}'")
-                                showChatWarning(nsfwResult.matchedTerm ?: "explicit keyword", packageName)
-                                val chatCount = _chatWarnings.incrementAndGet()
-                                chatWarningsCount.value = chatCount
-                                val nsfwCount = _nsfwBlocks.incrementAndGet()
-                                nsfwBlocksCount.value = nsfwCount
-                                logEvent(packageName, "Vulgar Word Warning (Chat)", "Matched: ${nsfwResult.matchedTerm}")
-                                statsManager?.recordChatWarning()
+                                handleThrottledChatWarning(packageName, nsfwResult.category, nsfwResult.matchedTerm)
                                 return
                             }
                         }
@@ -133,14 +165,7 @@ class ShieldAccessibilityService : AccessibilityService() {
                                 val nsfwResult = nsfwContentDetector.analyze(sourceText)
                                 val shouldWarn = if (isBypassActive) nsfwResult.category != "Custom Blocked Keyword" else true
                                 if (nsfwResult.isNsfw && shouldWarn) {
-                                    Log.w(TAG, "Vulgar keyword in $packageName source node: '${nsfwResult.matchedTerm}'")
-                                    showChatWarning(nsfwResult.matchedTerm ?: "explicit keyword", packageName)
-                                    val chatCount = _chatWarnings.incrementAndGet()
-                                    chatWarningsCount.value = chatCount
-                                    val nsfwCount = _nsfwBlocks.incrementAndGet()
-                                    nsfwBlocksCount.value = nsfwCount
-                                    logEvent(packageName, "Vulgar Word Warning (Chat)", "Matched: ${nsfwResult.matchedTerm}")
-                                    statsManager?.recordChatWarning()
+                                    handleThrottledChatWarning(packageName, nsfwResult.category, nsfwResult.matchedTerm)
                                     return
                                 }
                             }
@@ -151,20 +176,36 @@ class ShieldAccessibilityService : AccessibilityService() {
                 }
             } catch (t: Throwable) {
                 CrashGuardManager.recordHandledException("ShieldAccessibilityService.onEvent", t, autoRecovered = true)
+                AppLogger.e(LogCategory.ACCESSIBILITY, TAG, "Error inspecting messaging event", t)
             }
         }
 
-        // Debounce the heavy scan: store latest package name, removeCallbacks, then postDelayed(600ms) on mainHandler
+        // Debounce general window scans (400-1000ms policy) without cancelling pending Settings scans
         pendingPackageName = packageName
         mainHandler.removeCallbacks(scanRunnable)
-        mainHandler.postDelayed(scanRunnable, 600L)
+        mainHandler.postDelayed(scanRunnable, WINDOW_DEBOUNCE_MS)
+    }
+
+    private fun handleThrottledChatWarning(packageName: String, category: String, matchedTerm: String?) {
+        if (!showChatWarning(matchedTerm ?: "explicit keyword")) {
+            return
+        }
+        Log.w(TAG, "Chat warning issued in $packageName (category=$category)")
+        AppLogger.w(LogCategory.ACCESSIBILITY, TAG, "Chat safeguard warning issued ($packageName, category=$category)")
+        val chatCount = _chatWarnings.incrementAndGet()
+        chatWarningsCount.value = chatCount
+        val nsfwCount = _nsfwBlocks.incrementAndGet()
+        nsfwBlocksCount.value = nsfwCount
+        logEvent(packageName, "Chat Safeguard Warning", "Category: $category")
+        statsManager?.recordChatWarning()
     }
 
     private fun scanWindow(packageName: String) {
         val isBypassActive = TamperLockManager.isBypassActive(this)
+        var rootNode: AccessibilityNodeInfo? = null
 
         try {
-            val rootNode: AccessibilityNodeInfo? = rootInActiveWindow
+            rootNode = rootInActiveWindow
 
             // =================================================================
             // 1. BROWSER INSPECTION: Incognito & NSFW URL Extraction
@@ -173,6 +214,7 @@ class ShieldAccessibilityService : AccessibilityService() {
                 // A. Check for Incognito / Private Window (IMMUTABLE - never bypassed)
                 if (isIncognitoBlockEnabled && browserUrlExtractor.isIncognitoOrPrivateWindow(packageName, rootNode)) {
                     Log.w(TAG, "Incognito mode detected in $packageName! Executing back action.")
+                    AppLogger.w(LogCategory.ACCESSIBILITY, TAG, "Blocked incognito/private browser window ($packageName)")
                     performGlobalAction(GLOBAL_ACTION_BACK)
                     val incognitoCount = _incognitoBlocks.incrementAndGet()
                     incognitoBlocksCount.value = incognitoCount
@@ -186,7 +228,6 @@ class ShieldAccessibilityService : AccessibilityService() {
                         category = "INCOGNITO GUARD",
                         streakDays = statsManager?.streakDays?.value ?: 0
                     )
-                    safeRecycle(rootNode)
                     return
                 }
 
@@ -200,33 +241,34 @@ class ShieldAccessibilityService : AccessibilityService() {
                         nsfwResult.isNsfw
                     }
                     if (shouldBlockNsfw) {
-                        Log.w(TAG, "NSFW content detected: '${nsfwResult.matchedTerm}' (${nsfwResult.category}) in URL: $extractedUrl")
+                        Log.w(TAG, "NSFW content detected in $packageName (${nsfwResult.category})")
+                        AppLogger.w(LogCategory.ACCESSIBILITY, TAG, "Blocked browser content ($packageName, category=${nsfwResult.category})")
                         performGlobalAction(GLOBAL_ACTION_BACK)
                         val nsfwCount = _nsfwBlocks.incrementAndGet()
                         nsfwBlocksCount.value = nsfwCount
-                        logEvent(packageName, "NSFW Content Blocked", "Matched: ${nsfwResult.matchedTerm}")
+                        logEvent(packageName, "NSFW Content Blocked", "Category: ${nsfwResult.category}")
                         statsManager?.recordScreenBlock()
                         OverlayManager.triggerWarning(
                             this,
                             alertType = "Pause & Stay Focused",
-                            message = "Adult content, explicit keyword, or search query detected: '${nsfwResult.matchedTerm}'.",
-                            detail = extractedUrl,
+                            message = "Adult content or restricted search term detected (${nsfwResult.category}).",
+                            detail = "App: $packageName",
                             category = if (nsfwResult.category == "Custom Blocked Keyword") "CUSTOM KEYWORD RULE" else "BUILT-IN ADULT SHIELD",
                             streakDays = statsManager?.streakDays?.value ?: 0
                         )
-                        safeRecycle(rootNode)
                         return
                     }
                 }
             }
 
             // =================================================================
-            // 2. SETTINGS GUARD: Prevent App Info, VPN, Admin, or Accessibility tampering
+            // 2. SETTINGS & PACKAGE INSTALLER GUARD
             // =================================================================
             if (isSettingsGuardEnabled && !isBypassActive && SettingsTamperGuard.SETTINGS_PACKAGES.contains(packageName)) {
                 val tamperEvent = settingsTamperGuard.inspect(packageName, null, rootNode)
                 if (tamperEvent != null) {
-                    Log.w(TAG, "Settings tamper detected: ${tamperEvent.target} - ${tamperEvent.reason}")
+                    Log.w(TAG, "Settings tamper detected: ${tamperEvent.target}")
+                    AppLogger.w(LogCategory.ACCESSIBILITY, TAG, "Blocked tamper attempt: ${tamperEvent.target} ($packageName)")
                     performGlobalAction(GLOBAL_ACTION_BACK)
                     val settingsCount = _settingsBlocks.incrementAndGet()
                     settingsBlocksCount.value = settingsCount
@@ -240,20 +282,14 @@ class ShieldAccessibilityService : AccessibilityService() {
                         category = "SETTINGS PROTECTION",
                         streakDays = statsManager?.streakDays?.value ?: 0
                     )
-                    safeRecycle(rootNode)
                     return
                 }
             }
 
             // =================================================================
             // 3. SYSTEM-WIDE ADULT CONTENT INSPECTION across any app
-            // Zero-Bypass Guarantee: Built-in explicit content is ALWAYS blocked/warned,
-            // even during partner temporary bypass sessions.
             // =================================================================
-            if (isNsfwFilterEnabled && !isExemptPackage(packageName)) {
-                // Check if this is a messaging / chat app (WhatsApp, Telegram, Signal, etc.)
-                // In chat apps, monitor for vulgar keywords and display a warning toast/notification
-                // WITHOUT kicking the user out of the app.
+            if (isNsfwFilterEnabled && !isExemptPackage(packageName) && !SettingsTamperGuard.SETTINGS_PACKAGES.contains(packageName)) {
                 if (isChatWarningEnabled && isMessagingApp(packageName)) {
                     val windowNsfw = inspectWindowForNsfw(rootNode, depth = 0)
                     val shouldWarn = if (windowNsfw != null) {
@@ -261,19 +297,10 @@ class ShieldAccessibilityService : AccessibilityService() {
                     } else false
 
                     if (shouldWarn && windowNsfw != null) {
-                        Log.w(TAG, "Vulgar keyword in messaging app $packageName: '${windowNsfw.matchedTerm}' (warning alert only)")
-                        showChatWarning(windowNsfw.matchedTerm ?: "explicit keyword", packageName)
-                        val chatCount = _chatWarnings.incrementAndGet()
-                        chatWarningsCount.value = chatCount
-                        val nsfwCount = _nsfwBlocks.incrementAndGet()
-                        nsfwBlocksCount.value = nsfwCount
-                        logEvent(packageName, "Vulgar Word Warning (Chat)", "Matched: ${windowNsfw.matchedTerm}")
-                        statsManager?.recordChatWarning()
-                        safeRecycle(rootNode)
+                        handleThrottledChatWarning(packageName, windowNsfw.category, windowNsfw.matchedTerm)
                         return
                     }
                 } else if (!isMessagingApp(packageName)) {
-                    // Check if the window is an unlisted browser with an address bar
                     val extractedUrl = browserUrlExtractor.extractUrl(rootNode)
                     if (!extractedUrl.isNullOrBlank()) {
                         val nsfwResult = nsfwContentDetector.analyze(extractedUrl)
@@ -283,55 +310,55 @@ class ShieldAccessibilityService : AccessibilityService() {
                             nsfwResult.isNsfw
                         }
                         if (shouldBlockNsfw) {
-                            Log.w(TAG, "NSFW URL in unlisted browser/app $packageName: '${nsfwResult.matchedTerm}'")
+                            Log.w(TAG, "NSFW URL detected in $packageName (${nsfwResult.category})")
+                            AppLogger.w(LogCategory.ACCESSIBILITY, TAG, "Blocked in-app URL ($packageName, category=${nsfwResult.category})")
                             performGlobalAction(GLOBAL_ACTION_BACK)
                             val nsfwCount = _nsfwBlocks.incrementAndGet()
                             nsfwBlocksCount.value = nsfwCount
-                            logEvent(packageName, "Adult Content Blocked", "Matched: ${nsfwResult.matchedTerm}")
+                            logEvent(packageName, "Adult Content Blocked", "Category: ${nsfwResult.category}")
                             statsManager?.recordScreenBlock()
                             OverlayManager.triggerWarning(
                                 this,
                                 alertType = "Pause & Stay Focused",
-                                message = "System-level adult content filter intercepted explicit URL: '${nsfwResult.matchedTerm}'.",
-                                detail = extractedUrl,
+                                message = "System-level adult content filter intercepted restricted content (${nsfwResult.category}).",
+                                detail = "App: $packageName",
                                 category = if (nsfwResult.category == "Custom Blocked Keyword") "CUSTOM KEYWORD RULE" else "BUILT-IN ADULT SHIELD",
                                 streakDays = statsManager?.streakDays?.value ?: 0
                             )
-                            safeRecycle(rootNode)
                             return
                         }
                     } else {
-                        // Inspect on-screen window text for explicit adult titles or search results
                         val windowNsfw = inspectWindowForNsfw(rootNode, depth = 0)
                         val shouldBlockWindow = if (windowNsfw != null) {
                             if (isBypassActive) windowNsfw.category != "Custom Blocked Keyword" else true
                         } else false
                         if (shouldBlockWindow && windowNsfw != null) {
-                            Log.w(TAG, "On-screen adult content detected in $packageName: '${windowNsfw.matchedTerm}'")
+                            Log.w(TAG, "On-screen adult content detected in $packageName (${windowNsfw.category})")
+                            AppLogger.w(LogCategory.ACCESSIBILITY, TAG, "Blocked on-screen adult content ($packageName, category=${windowNsfw.category})")
                             performGlobalAction(GLOBAL_ACTION_BACK)
                             val nsfwCount = _nsfwBlocks.incrementAndGet()
                             nsfwBlocksCount.value = nsfwCount
-                            logEvent(packageName, "On-Screen Adult Content Blocked", "Matched: ${windowNsfw.matchedTerm}")
+                            logEvent(packageName, "On-Screen Adult Content Blocked", "Category: ${windowNsfw.category}")
                             statsManager?.recordScreenBlock()
                             OverlayManager.triggerWarning(
                                 this,
                                 alertType = "Pause & Stay Focused",
-                                message = "System safeguard intercepted explicit adult material on screen: '${windowNsfw.matchedTerm}'.",
+                                message = "System safeguard intercepted explicit adult material on screen (${windowNsfw.category}).",
                                 detail = "App: $packageName",
                                 category = if (windowNsfw.category == "Custom Blocked Keyword") "CUSTOM KEYWORD RULE" else "BUILT-IN ADULT SHIELD",
                                 streakDays = statsManager?.streakDays?.value ?: 0
                             )
-                            safeRecycle(rootNode)
                             return
                         }
                     }
                 }
             }
-
-            safeRecycle(rootNode)
         } catch (t: Throwable) {
             Log.e(TAG, "Error in accessibility event processing", t)
             CrashGuardManager.recordHandledException("ShieldAccessibilityService.scanWindow", t, autoRecovered = true)
+            AppLogger.e(LogCategory.ACCESSIBILITY, TAG, "Error scanning accessibility window", t)
+        } finally {
+            safeRecycle(rootNode)
         }
     }
 
@@ -347,6 +374,8 @@ class ShieldAccessibilityService : AccessibilityService() {
     private fun isExemptPackage(packageName: String): Boolean {
         if (packageName == this.packageName) return true
         if (packageName == "com.android.systemui") return true
+        if (SettingsTamperGuard.SETTINGS_PACKAGES.contains(packageName)) return false
+        if (browserUrlExtractor.isSupportedBrowser(packageName)) return false
         if (packageName.contains("launcher") || packageName.contains("inputmethod")) return true
         return false
     }
@@ -370,8 +399,11 @@ class ShieldAccessibilityService : AccessibilityService() {
         val count = node.childCount.coerceAtMost(24)
         for (i in 0 until count) {
             val child = node.getChild(i) ?: continue
-            val found = inspectWindowForNsfw(child, depth + 1)
-            safeRecycle(child)
+            val found = try {
+                inspectWindowForNsfw(child, depth + 1)
+            } finally {
+                safeRecycle(child)
+            }
             if (found != null) return found
         }
 
@@ -380,19 +412,31 @@ class ShieldAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         Log.w(TAG, "ShieldAccessibilityService interrupted")
+        AppLogger.w(LogCategory.ACCESSIBILITY, TAG, "Accessibility shield interrupted")
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        mainHandler.removeCallbacks(scanRunnable)
+        mainHandler.removeCallbacks(settingsScanRunnable)
+        _isServiceActive.value = false
+        Log.i(TAG, "ShieldAccessibilityService unbound")
+        AppLogger.w(LogCategory.ACCESSIBILITY, TAG, "Accessibility shield unbound by system/user")
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         super.onDestroy()
         mainHandler.removeCallbacks(scanRunnable)
+        mainHandler.removeCallbacks(settingsScanRunnable)
         _isServiceActive.value = false
         Log.i(TAG, "ShieldAccessibilityService destroyed")
+        AppLogger.i(LogCategory.ACCESSIBILITY, TAG, "Accessibility shield destroyed")
     }
 
-    private fun showChatWarning(matchedTerm: String, packageName: String) {
+    private fun showChatWarning(matchedTerm: String): Boolean {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastChatWarningTime < CHAT_WARNING_THROTTLE_MS) {
-            return
+        if (lastChatWarningTime > 0L && now - lastChatWarningTime < CHAT_WARNING_THROTTLE_MS) {
+            return false
         }
         lastChatWarningTime = now
 
@@ -401,7 +445,7 @@ class ShieldAccessibilityService : AccessibilityService() {
             try {
                 Toast.makeText(
                     applicationContext,
-                    "⚠️ ZevBlock: Vulgar keyword '$matchedTerm' detected. Keep chats clean!",
+                    "⚠️ ZevBlock: Explicit keyword detected. Keep chats clean!",
                     Toast.LENGTH_SHORT
                 ).show()
             } catch (e: Exception) {
@@ -409,7 +453,7 @@ class ShieldAccessibilityService : AccessibilityService() {
             }
         }
 
-        // 2. Post heads-up warning notification
+        // 2. Post heads-up warning notification (never persist/log matchedTerm)
         try {
             val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             if (notificationManager != null) {
@@ -427,7 +471,7 @@ class ShieldAccessibilityService : AccessibilityService() {
                 val notification = NotificationCompat.Builder(this, CHAT_WARNING_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_zevblock_shield)
                     .setContentTitle("ZevBlock Accountability Reminder")
-                    .setContentText("Keyword '$matchedTerm' detected in chat. Keep conversations clean.")
+                    .setContentText("Explicit term '$matchedTerm' detected in chat. Keep conversations clean.")
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setAutoCancel(true)
                     .setTimeoutAfter(8000L)
@@ -438,6 +482,7 @@ class ShieldAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to post chat warning notification", e)
         }
+        return true
     }
 
     private fun logEvent(packageName: String, title: String, detail: String) {
@@ -457,6 +502,8 @@ class ShieldAccessibilityService : AccessibilityService() {
     companion object {
         const val TAG = "ShieldAccessibility"
         private const val MAX_RECENT_EVENTS = 40
+        private const val WINDOW_DEBOUNCE_MS = 600L
+        private const val SETTINGS_DEBOUNCE_MS = 100L
 
         const val CHAT_WARNING_CHANNEL_ID = "zevblock_chat_warning_channel"
         private const val CHAT_WARNING_NOTIFICATION_ID = 3001
@@ -499,10 +546,11 @@ class ShieldAccessibilityService : AccessibilityService() {
             if (CHAT_AND_MESSAGING_PACKAGES.contains(packageName)) return true
             val lower = packageName.lowercase()
             return lower.startsWith("com.whatsapp") ||
-                    lower.startsWith("org.telegram") ||
-                    lower.startsWith("com.discord") ||
-                    lower.contains(".messaging") ||
-                    lower.contains(".im")
+                lower.startsWith("org.telegram") ||
+                lower.startsWith("com.discord") ||
+                lower.contains(".messaging") ||
+                lower.endsWith(".im") ||
+                lower.contains(".im.")
         }
 
         // Configurable Guard Toggles
@@ -529,10 +577,50 @@ class ShieldAccessibilityService : AccessibilityService() {
         private val _recentEvents = MutableStateFlow<List<AccessibilityLogEntry>>(emptyList())
         val recentEvents: StateFlow<List<AccessibilityLogEntry>> = _recentEvents.asStateFlow()
 
-        var statsManager: com.zevbuild.zevblock.core.stats.ProtectionStatsManager? = null
-        var customRuleManager: com.zevbuild.zevblock.core.rules.CustomShieldRuleManager? = null
+        var statsManager: ProtectionStatsManager? = null
+        var customRuleManager: CustomShieldRuleManager? = null
 
-        fun openAccessibilitySettings(context: android.content.Context) {
+        /**
+         * Queries Android OS AccessibilityManager & Settings.Secure to verify true service state.
+         */
+        fun isEnabledInSystemSettings(context: Context): Boolean {
+            return try {
+                val appCtx = context.applicationContext
+                val am = appCtx.getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager
+                val enabledList = am?.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                val targetPkg = appCtx.packageName
+                val targetCls = ShieldAccessibilityService::class.java.name
+                val inManager = enabledList?.any {
+                    val si = it.resolveInfo?.serviceInfo
+                    si != null && si.packageName == targetPkg && si.name == targetCls
+                } == true
+                if (inManager) return true
+
+                val enabledServices = Settings.Secure.getString(
+                    appCtx.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                ) ?: return false
+                val expectedFull = "$targetPkg/$targetCls"
+                val expectedShort = "$targetPkg/.accessibility.ShieldAccessibilityService"
+                enabledServices.split(':').any {
+                    it.equals(expectedFull, ignoreCase = true) ||
+                        it.equals(expectedShort, ignoreCase = true)
+                }
+            } catch (_: Throwable) {
+                _isServiceActive.value
+            }
+        }
+
+        /**
+         * Synchronizes [_isServiceActive] with the real Android OS Accessibility service state.
+         */
+        fun syncServiceState(context: Context): Boolean {
+            val active = isEnabledInSystemSettings(context)
+            _isServiceActive.value = active
+            return active
+        }
+
+        fun openAccessibilitySettings(context: Context) {
             val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK
             }

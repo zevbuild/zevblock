@@ -4,12 +4,13 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.zevbuild.zevblock.core.accessibility.NsfwContentDetector
+import com.zevbuild.zevblock.core.diagnostics.AppLogger
+import com.zevbuild.zevblock.core.diagnostics.LogCategory
 import com.zevbuild.zevblock.core.dns.DomainBlocklistMatcher
 import com.zevbuild.zevblock.core.security.TamperLockManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -30,7 +31,8 @@ class CustomShieldRuleManager(
     private val nsfwContentDetector: NsfwContentDetector
 ) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _customDomains = MutableStateFlow<Set<String>>(emptySet())
     val customDomains: StateFlow<Set<String>> = _customDomains.asStateFlow()
@@ -42,12 +44,14 @@ class CustomShieldRuleManager(
     val pendingRemovals: StateFlow<List<PendingRemovalItem>> = _pendingRemovals.asStateFlow()
 
     init {
+        AppLogger.init(appContext)
         loadPersistedRules()
     }
 
     /**
      * Loads saved custom rules from disk and synchronizes with DNS sinkhole and screen scraper.
      */
+    @Synchronized
     fun loadPersistedRules() {
         val domainSet = prefs.getStringSet(KEY_CUSTOM_DOMAINS, emptySet())?.toMutableSet() ?: mutableSetOf()
         val keywordSet = prefs.getStringSet(KEY_CUSTOM_KEYWORDS, emptySet())?.toMutableSet() ?: mutableSetOf()
@@ -61,15 +65,56 @@ class CustomShieldRuleManager(
 
         loadPendingRemovals()
         Log.i(TAG, "Loaded ${domainSet.size} custom domains and ${keywordSet.size} custom keywords.")
+        AppLogger.i(LogCategory.RULES, TAG, "Loaded ${domainSet.size} custom domains and ${keywordSet.size} custom keywords")
+    }
+
+    /**
+     * Normalizes a domain or URL input by stripping scheme, userinfo, path, query, fragment, port,
+     * and trailing dots (e.g. `https://example.com:8443/path?q=1` -> `example.com`).
+     */
+    private fun normalizeDomainInput(rawDomain: String): String {
+        var s = rawDomain.lowercase().trim()
+        if (s.isEmpty()) return ""
+
+        val schemeIdx = s.indexOf("://")
+        if (schemeIdx != -1) {
+            s = s.substring(schemeIdx + 3)
+        } else if (s.startsWith("//")) {
+            s = s.substring(2)
+        }
+
+        val pathOrQueryIdx = s.indexOfAny(charArrayOf('/', '?', '#'))
+        if (pathOrQueryIdx != -1) {
+            s = s.substring(0, pathOrQueryIdx)
+        }
+
+        val atIdx = s.lastIndexOf('@')
+        if (atIdx != -1) {
+            s = s.substring(atIdx + 1)
+        }
+
+        val colonIdx = s.indexOf(':')
+        if (colonIdx != -1) {
+            s = s.substring(0, colonIdx)
+        }
+
+        return s.trim().trimEnd('.')
+    }
+
+    private fun isValidDomainHost(host: String): Boolean {
+        if (host.length < 3 || !host.contains('.')) return false
+        if (host.startsWith('.') || host.contains("..")) return false
+        return DOMAIN_HOST_REGEX.matches(host)
     }
 
     /**
      * Adds a custom domain to the DNS sinkhole.
      * Prevents adding duplicates or overriding built-in system adult rules.
      */
+    @Synchronized
     fun addDomain(rawDomain: String): RuleOperationResult {
-        val clean = rawDomain.lowercase().trim().trimEnd('.').removePrefix("https://").removePrefix("http://")
-        if (clean.length < 3 || !clean.contains('.')) {
+        val clean = normalizeDomainInput(rawDomain)
+        if (!isValidDomainHost(clean)) {
             return RuleOperationResult.InvalidInput("Please enter a valid domain format (e.g., example.com)")
         }
 
@@ -88,13 +133,15 @@ class CustomShieldRuleManager(
         _customDomains.value = current.toSet()
         blocklistMatcher.setCustomBlockedDomains(current)
 
-        Log.i(TAG, "Added custom blocked domain: $clean")
+        Log.i(TAG, "Added custom blocked domain (total=${current.size})")
+        AppLogger.i(LogCategory.RULES, TAG, "Added custom domain rule (total=${current.size})")
         return RuleOperationResult.Success("Successfully blocked domain '$clean'")
     }
 
     /**
      * Adds a custom keyword for on-screen inspection and chat detection.
      */
+    @Synchronized
     fun addKeyword(rawKeyword: String): RuleOperationResult {
         val clean = rawKeyword.lowercase().trim()
         if (clean.length < 2) {
@@ -115,54 +162,70 @@ class CustomShieldRuleManager(
         _customKeywords.value = current.toSet()
         nsfwContentDetector.setCustomKeywords(current)
 
-        Log.i(TAG, "Added custom blocked keyword: $clean")
+        Log.i(TAG, "Added custom blocked keyword (total=${current.size})")
+        AppLogger.i(LogCategory.RULES, TAG, "Added custom keyword rule (total=${current.size})")
         return RuleOperationResult.Success("Successfully added keyword '$clean' to screen and chat shield.")
     }
 
     /**
      * Removes a custom domain immediately using Partner TOTP authentication.
      */
+    @Synchronized
     fun removeDomainWithTotp(domain: String, totpCode: String): RuleOperationResult {
+        val clean = normalizeDomainInput(domain).ifEmpty { domain.lowercase().trim() }
         if (!tamperLockManager.verifyPartnerTotp(totpCode)) {
+            AppLogger.w(LogCategory.RULES, TAG, "Partner TOTP failed for domain rule removal")
             return RuleOperationResult.TotpFailed("Invalid Partner TOTP code. Removal denied.")
         }
-        executeDomainRemoval(domain)
-        cancelPendingRemoval(domain)
-        return RuleOperationResult.Success("Partner verified: Domain '$domain' removed.")
+        executeDomainRemoval(clean)
+        cancelPendingRemoval(clean, RuleType.DOMAIN)
+        AppLogger.i(LogCategory.RULES, TAG, "Removed custom domain via Partner TOTP")
+        return RuleOperationResult.Success("Partner verified: Domain '$clean' removed.")
     }
 
     /**
      * Removes a custom keyword immediately using Partner TOTP authentication.
      */
+    @Synchronized
     fun removeKeywordWithTotp(keyword: String, totpCode: String): RuleOperationResult {
+        val clean = keyword.lowercase().trim()
         if (!tamperLockManager.verifyPartnerTotp(totpCode)) {
+            AppLogger.w(LogCategory.RULES, TAG, "Partner TOTP failed for keyword rule removal")
             return RuleOperationResult.TotpFailed("Invalid Partner TOTP code. Removal denied.")
         }
-        executeKeywordRemoval(keyword)
-        cancelPendingRemoval(keyword)
-        return RuleOperationResult.Success("Partner verified: Keyword '$keyword' removed.")
+        executeKeywordRemoval(clean)
+        cancelPendingRemoval(clean, RuleType.KEYWORD)
+        AppLogger.i(LogCategory.RULES, TAG, "Removed custom keyword via Partner TOTP")
+        return RuleOperationResult.Success("Partner verified: Keyword '$clean' removed.")
     }
 
     /**
      * Starts a 24-hour cooldown delay before a custom domain or keyword can be removed.
      */
+    @Synchronized
     fun requestCooldownRemoval(item: String, type: RuleType): RuleOperationResult {
+        val cleanItem = if (type == RuleType.DOMAIN) {
+            normalizeDomainInput(item).ifEmpty { item.lowercase().trim() }
+        } else {
+            item.lowercase().trim()
+        }
+        val key = pendingKey(type.name, cleanItem)
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
         val removals = getPendingRemovalsMap().toMutableMap()
 
-        if (removals.containsKey(item)) {
-            val existing = removals[item]!!
+        if (removals.containsKey(key)) {
+            val existing = removals[key]!!
             val (remaining, updated) = updateRemainingTime(existing)
-            removals[item] = updated
+            removals[key] = updated
             savePendingRemovalsMap(removals)
             refreshPendingRemovals()
-            return RuleOperationResult.CooldownStarted(item, remaining)
+            return RuleOperationResult.CooldownStarted(cleanItem, remaining)
         }
 
         val duration = COOLDOWN_DURATION_MS
         val newRecord = PendingRemovalRecord(
-            item = item,
+            item = cleanItem,
             type = type.name,
             requestedAtElapsed = nowElapsed,
             requestedAtWall = nowWall,
@@ -171,63 +234,72 @@ class CustomShieldRuleManager(
             remainingMs = duration,
             durationMs = duration
         )
-        removals[item] = newRecord
+        removals[key] = newRecord
         savePendingRemovalsMap(removals)
         refreshPendingRemovals()
 
-        Log.i(TAG, "Started 24-hour tamper-proof cooldown removal for $type: $item")
-        return RuleOperationResult.CooldownStarted(item, duration)
+        Log.i(TAG, "Started 24-hour tamper-proof cooldown removal for $type")
+        AppLogger.i(LogCategory.RULES, TAG, "Started 24h cooldown removal for $type rule")
+        return RuleOperationResult.CooldownStarted(cleanItem, duration)
     }
 
     /**
      * Confirms and finalizes removal after the 24-hour cooldown has completely expired.
      */
-    fun finalizeCooldownRemoval(item: String): RuleOperationResult {
+    @Synchronized
+    fun finalizeCooldownRemoval(item: String, type: RuleType? = null): RuleOperationResult {
         val removals = getPendingRemovalsMap().toMutableMap()
-        val record = removals[item]
+        val key = resolvePendingKey(removals, item, type)
             ?: return RuleOperationResult.InvalidInput("No active cooldown found for '$item'.")
+        val record = removals[key]!!
 
         val (remaining, updated) = updateRemainingTime(record)
         if (remaining > 0) {
-            removals[item] = updated
+            removals[key] = updated
             savePendingRemovalsMap(removals)
             refreshPendingRemovals()
-            return RuleOperationResult.CooldownStarted(item, remaining)
+            return RuleOperationResult.CooldownStarted(record.item, remaining)
         }
 
         if (record.type == RuleType.DOMAIN.name) {
-            executeDomainRemoval(item)
+            executeDomainRemoval(record.item)
         } else {
-            executeKeywordRemoval(item)
+            executeKeywordRemoval(record.item)
         }
 
-        removals.remove(item)
+        removals.remove(key)
         savePendingRemovalsMap(removals)
         refreshPendingRemovals()
 
-        Log.i(TAG, "Finalized cooldown removal for ${record.type}: $item")
-        return RuleOperationResult.Success("Cooldown expired: '$item' has been removed.")
+        Log.i(TAG, "Finalized cooldown removal for ${record.type}")
+        AppLogger.i(LogCategory.RULES, TAG, "Finalized 24h cooldown removal for ${record.type} rule")
+        return RuleOperationResult.Success("Cooldown expired: '${record.item}' has been removed.")
     }
 
     /**
      * Cancels a pending 24-hour cooldown removal request, keeping the shield intact.
      */
-    fun cancelPendingRemoval(item: String) {
+    @Synchronized
+    fun cancelPendingRemoval(item: String, type: RuleType? = null) {
         val removals = getPendingRemovalsMap().toMutableMap()
-        if (removals.remove(item) != null) {
+        val key = resolvePendingKey(removals, item, type) ?: return
+        if (removals.remove(key) != null) {
             savePendingRemovalsMap(removals)
             refreshPendingRemovals()
-            Log.i(TAG, "Cancelled pending cooldown removal for: $item")
+            Log.i(TAG, "Cancelled pending cooldown removal")
+            AppLogger.i(LogCategory.RULES, TAG, "Cancelled pending cooldown removal")
         }
     }
 
+    @Synchronized
     fun refreshPendingRemovals() {
         val map = getPendingRemovalsMap().toMutableMap()
         var changed = false
         val list = map.values.map { record ->
+            val key = pendingKey(record.type, record.item)
             val (remaining, updated) = updateRemainingTime(record)
             if (updated.remainingMs != record.remainingMs || updated.lastCheckedElapsed != record.lastCheckedElapsed) {
-                map[record.item] = updated
+                map[key] = updated
                 changed = true
             }
             PendingRemovalItem(
@@ -243,6 +315,40 @@ class CustomShieldRuleManager(
             savePendingRemovalsMap(map)
         }
         _pendingRemovals.value = list
+    }
+
+    private fun pendingKey(typeName: String, item: String): String = "$typeName:$item"
+
+    private fun resolvePendingKey(
+        removals: Map<String, PendingRemovalRecord>,
+        item: String,
+        type: RuleType?
+    ): String? {
+        if (type != null) {
+            val clean = if (type == RuleType.DOMAIN) {
+                normalizeDomainInput(item).ifEmpty { item.lowercase().trim() }
+            } else {
+                item.lowercase().trim()
+            }
+            val exactKey = pendingKey(type.name, clean)
+            if (removals.containsKey(exactKey)) return exactKey
+            val rawKey = pendingKey(type.name, item)
+            if (removals.containsKey(rawKey)) return rawKey
+            return null
+        }
+
+        val normalizedDomain = normalizeDomainInput(item).ifEmpty { item.lowercase().trim() }
+        val candidates = listOf(
+            pendingKey(RuleType.DOMAIN.name, normalizedDomain),
+            pendingKey(RuleType.DOMAIN.name, item),
+            pendingKey(RuleType.KEYWORD.name, item.lowercase().trim()),
+            pendingKey(RuleType.KEYWORD.name, item),
+            item
+        )
+        for (candidate in candidates) {
+            if (removals.containsKey(candidate)) return candidate
+        }
+        return removals.entries.firstOrNull { it.value.item == item }?.key
     }
 
     private fun executeDomainRemoval(domain: String) {
@@ -277,10 +383,10 @@ class CustomShieldRuleManager(
             val deltaWall = nowWall - record.lastCheckedWall
             if (deltaWall in 1..MAX_SANE_WALL_CLOCK_JUMP_MS) {
                 remaining = (remaining - deltaWall).coerceAtLeast(0L)
-                Log.i(TAG, "Reboot detected for '${record.item}'. Credited $deltaWall ms of offline time.")
+                Log.i(TAG, "Reboot detected for ${record.type} cooldown. Credited $deltaWall ms of offline time.")
             } else if (deltaWall < 0) {
                 // System clock rolled backward! Zero credit.
-                Log.w(TAG, "System clock rollback detected for '${record.item}'. Zero time credited.")
+                Log.w(TAG, "System clock rollback detected for ${record.type} cooldown. Zero time credited.")
             }
         } else {
             // Standard monotonic clock progression without reboot
@@ -298,7 +404,14 @@ class CustomShieldRuleManager(
 
     private fun getPendingRemovalsMap(): Map<String, PendingRemovalRecord> {
         val rawJson = prefs.getString(KEY_PENDING_REMOVALS, "{}") ?: "{}"
+        if (rawJson == "{}" || rawJson.isBlank()) return emptyMap()
+
+        val storedSig = prefs.getString(KEY_PENDING_REMOVALS_SIG, null)
+        val signatureValid = storedSig != null &&
+            tamperLockManager.verifySignedData(HMAC_DOMAIN_PENDING_REMOVALS, rawJson, storedSig)
+
         val result = mutableMapOf<String, PendingRemovalRecord>()
+        var needsResign = false
         try {
             val root = JSONObject(rawJson)
             val keys = root.keys()
@@ -306,20 +419,39 @@ class CustomShieldRuleManager(
             val nowWall = System.currentTimeMillis()
 
             while (keys.hasNext()) {
-                val key = keys.next()
-                val obj = root.getJSONObject(key)
+                val rawKey = keys.next()
+                val obj = root.getJSONObject(rawKey)
                 val item = obj.getString("item")
                 val type = obj.getString("type")
+                val canonicalKey = pendingKey(type, item)
+                if (rawKey != canonicalKey) {
+                    needsResign = true
+                }
                 val durationMs = obj.optLong("durationMs", COOLDOWN_DURATION_MS)
+                    .coerceAtLeast(COOLDOWN_DURATION_MS)
 
                 // Backward-compatible fallback reading
                 val reqElapsed = obj.optLong("requestedAtElapsed", obj.optLong("requestedAt", nowElapsed))
                 val reqWall = obj.optLong("requestedAtWall", nowWall)
-                val lastElapsed = obj.optLong("lastCheckedElapsed", reqElapsed)
-                val lastWall = obj.optLong("lastCheckedWall", reqWall)
-                val remMs = obj.optLong("remainingMs", durationMs)
+                val lastElapsed = if (signatureValid) {
+                    obj.optLong("lastCheckedElapsed", reqElapsed)
+                } else {
+                    nowElapsed
+                }
+                val lastWall = if (signatureValid) {
+                    obj.optLong("lastCheckedWall", reqWall)
+                } else {
+                    nowWall
+                }
+                val remMs = if (signatureValid) {
+                    obj.optLong("remainingMs", durationMs).coerceIn(0L, durationMs)
+                } else {
+                    // Tampered or unsigned pending removal state cannot fast-forward cooldown
+                    needsResign = true
+                    durationMs
+                }
 
-                result[key] = PendingRemovalRecord(
+                result[canonicalKey] = PendingRemovalRecord(
                     item = item,
                     type = type,
                     requestedAtElapsed = reqElapsed,
@@ -330,8 +462,17 @@ class CustomShieldRuleManager(
                     durationMs = durationMs
                 )
             }
+
+            if (!signatureValid && result.isNotEmpty()) {
+                Log.w(TAG, "Pending removals signature missing/invalid; reset cooldown timers safely.")
+                AppLogger.w(LogCategory.SECURITY, TAG, "Pending removals HMAC check failed; reset cooldown timers")
+                savePendingRemovalsMap(result)
+            } else if (needsResign && result.isNotEmpty()) {
+                savePendingRemovalsMap(result)
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Error parsing pending removals JSON", e)
+            AppLogger.e(LogCategory.RULES, TAG, "Failed parsing pending removals JSON", e)
         }
         return result
     }
@@ -339,7 +480,8 @@ class CustomShieldRuleManager(
     private fun savePendingRemovalsMap(map: Map<String, PendingRemovalRecord>) {
         try {
             val root = JSONObject()
-            for ((key, record) in map) {
+            for ((_, record) in map) {
+                val canonicalKey = pendingKey(record.type, record.item)
                 val obj = JSONObject().apply {
                     put("item", record.item)
                     put("type", record.type)
@@ -352,11 +494,17 @@ class CustomShieldRuleManager(
                     // Legacy field compatibility
                     put("requestedAt", record.requestedAtElapsed)
                 }
-                root.put(key, obj)
+                root.put(canonicalKey, obj)
             }
-            prefs.edit().putString(KEY_PENDING_REMOVALS, root.toString()).apply()
+            val jsonStr = root.toString()
+            val sig = tamperLockManager.signData(HMAC_DOMAIN_PENDING_REMOVALS, jsonStr)
+            prefs.edit()
+                .putString(KEY_PENDING_REMOVALS, jsonStr)
+                .putString(KEY_PENDING_REMOVALS_SIG, sig)
+                .apply()
         } catch (e: Exception) {
             Log.e(TAG, "Error saving pending removals JSON", e)
+            AppLogger.e(LogCategory.RULES, TAG, "Failed saving pending removals JSON", e)
         }
     }
 
@@ -370,6 +518,9 @@ class CustomShieldRuleManager(
         private const val KEY_CUSTOM_DOMAINS = "custom_domains_set"
         private const val KEY_CUSTOM_KEYWORDS = "custom_keywords_set"
         private const val KEY_PENDING_REMOVALS = "pending_removals_json"
+        private const val KEY_PENDING_REMOVALS_SIG = "pending_removals_sig"
+        private const val HMAC_DOMAIN_PENDING_REMOVALS = "CUSTOM_PENDING_REMOVALS"
+        private val DOMAIN_HOST_REGEX = Regex("^[a-z0-9.-]+$")
 
         // 24 Hours in Milliseconds
         const val COOLDOWN_DURATION_MS = 24 * 60 * 60 * 1000L
