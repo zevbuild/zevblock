@@ -28,6 +28,10 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 22:47] - Fix Numeric Host TLD False Positive & Async Preset Test Wait
+- **Problem:** In CI run `49138819424` (`136/138` passed), `Ref 10.XXX` matched `explicitTldHostRegex` as an Explicit TLD `.xxx`, and `customRulesScreen_disablingPresetOrAutoSyncInvokesPartnerGate` asserted before `Dispatchers.IO` preset update completed.
+- **Change:** Updated `matchExplicitTld` in `NsfwContentDetector.kt` to skip all-numeric non-scheme host labels (`10.xxx`), and added `composeRule.waitUntil` in `OpenSourceFilterAndExemptionTest.kt`.
+
 ### [2026-12-13 22:41] - Fix AppLogger.logs Reference in DohUpstreamAndVpnTest
 - **Problem:** CI run `49138358736` failed `:app:compileDebugUnitTestKotlin` because `DohUpstreamAndVpnTest.kt` referenced `AppLogger.entries.value` instead of `AppLogger.logs.value`.
 - **Change:** Updated `app/src/test/java/com/zevbuild/zevblock/DohUpstreamAndVpnTest.kt` to read `AppLogger.logs.value`.

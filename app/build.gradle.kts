@@ -16,8 +16,8 @@ android {
     applicationId = "com.zevbuild.zevblock"
     minSdk = 24
     targetSdk = 36
-    versionCode = 31
-    versionName = "2026.12.13.14"
+    versionCode = 32
+    versionName = "2026.12.13.15"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

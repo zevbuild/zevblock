@@ -19,6 +19,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.15] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.15` (`versionCode 32`)
+- **Commit:** `4083dfe`
+- **Summary:** Fix numeric host TLD false positive and async preset test wait
+
 ## [v2026.12.13.14] - 2026-12-13
 
 - **Type:** Release
