@@ -501,6 +501,9 @@ class OpenSourceFilterAndExemptionTest {
         assertTrue(OpenSourceFilterManager.getEnabledPresetIds(context).contains(AdultFilterPreset.HAGEZI_NSFW.id))
 
         pendingAuthorizedCallback?.invoke()
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            !OpenSourceFilterManager.getEnabledPresetIds(context).contains(AdultFilterPreset.HAGEZI_NSFW.id)
+        }
         composeRule.waitForIdle()
         assertFalse(OpenSourceFilterManager.getEnabledPresetIds(context).contains(AdultFilterPreset.HAGEZI_NSFW.id))
 

@@ -79,7 +79,7 @@ class NsfwContentDetector {
     private val customKeywordRegexCache = ConcurrentHashMap<String, Regex>()
 
     private val explicitTldHostRegex = Regex(
-        """(?i)(?:^|[\s=+]|://)[a-z0-9-]+(?:\.[a-z0-9-]+)*(\.(?:xxx|adult|porn|sex|sexy|cam|tube))(?=$|[/:\?#&\s"'(),;])"""
+        """(?i)(?:^|[\s=+]|://)([a-z0-9-]+(?:\.[a-z0-9-]+)*)(\.(?:xxx|adult|porn|sex|sexy|cam|tube))(?=$|[/:\?#&\s"'(),;])"""
     )
 
     private val urlHostPrefixRegex = Regex("""(?i)(?:^|[\s"'()])www\.[a-z0-9-]+""")
@@ -230,9 +230,17 @@ class NsfwContentDetector {
             }
         }
 
-        // Also catch domain tokens in plain hostnames, search queries, or text
-        val match = explicitTldHostRegex.find(decoded)
-        return match?.groupValues?.getOrNull(1)
+        // Also catch domain tokens in plain hostnames, search queries, or text.
+        // Skip purely numeric hosts (e.g. "10.xxx", "2026.xxx") in non-scheme matches so
+        // masked numbers like "Ref 10.XXX" are evaluated by plain-text context rules instead.
+        for (match in explicitTldHostRegex.findAll(decoded)) {
+            val host = match.groupValues.getOrNull(1) ?: continue
+            val tld = match.groupValues.getOrNull(2) ?: continue
+            if (host.any { it.isLetter() }) {
+                return tld
+            }
+        }
+        return null
     }
 
     private fun isUrlCandidate(decoded: String): Boolean {
