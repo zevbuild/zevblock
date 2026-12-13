@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.15",
+    "tag":  "v2026.12.13.16",
     "branch":  "main",
-    "commit":  "4083dfe",
-    "releasedAt":  "2026-12-13T17:16:58Z",
-    "summary":  "Fix numeric host TLD false positive and async preset test wait",
-    "versionCode":  32,
-    "versionName":  "2026.12.13.15"
+    "commit":  "418922d",
+    "releasedAt":  "2026-12-13T17:23:29Z",
+    "summary":  "Update project documentation for v2026.12.13.15",
+    "versionCode":  33,
+    "versionName":  "2026.12.13.16"
 }

@@ -20,8 +20,8 @@ Pre-compiled APKs are built directly by automated GitHub CI:
 
 ### Option A: From GitHub Releases (Recommended)
 1. Navigate to [**GitHub Releases**](https://github.com/zevbuild/zevblock/releases/latest).
-2. Under the latest **v3.0-stable** release, download `ZevBlock-v3.0-stable.apk` or `ZevBlock-latest.apk`.
-3. Open the downloaded file on your Android device to install.
+2. Download `ZevBlock-latest.apk` (and optionally verify its checksum using `ZevBlock-latest.apk.sha256`).
+3. Open the downloaded file on your Android device to install. Future releases update **in-place** via the built-in auto-updater (using persistent CI signing) without losing your setup.
 
 ### Option B: From GitHub Actions CI Artifacts
 1. Go to the [**Actions**](https://github.com/zevbuild/zevblock/actions) tab.
@@ -78,8 +78,8 @@ Pre-compiled APKs are built directly by automated GitHub CI:
   * **Yahoo:** `safe.search.yahoo.com`
   * **Brave Search:** `safe.brave.com`
   * **Qwant:** `safe.qwant.com`
-* **In-Memory StevenBlack & Adult Database:** 150+ top global adult tube sites, webcam networks, escort aggregators, hentai/anime portals, and fan leak platforms with $O(\text{labels})$ hierarchical suffix matching.
-* **Adult-Filtering Upstream Resolvers:** Forwards clean queries to **Cloudflare Family** (`1.1.1.3` / `1.0.0.3`) and **CleanBrowsing Adult Filter** (`185.228.168.10`) via non-blocking asynchronous coroutines. Any unlisted adult domain is automatically sinkholed by upstream DNS.
+* **In-Memory & Auto-Synced Open-Source Adult Database:** 150+ built-in adult/CDN seeds plus 24-hour Wi-Fi auto-synced open-source adult feeds (**HaGeZi NSFW**, **StevenBlack Porn**, and opt-in **OISD NSFW**) cached locally on-device with $O(\text{labels})$ hierarchical suffix matching.
+* **Encrypted DNS-over-HTTPS (DoH) Upstream Resolvers:** Forwards clean queries over **RFC 8484 DoH** (`DohUpstreamClient`) with pinned family-safe bootstrap IPs (**Cloudflare Family** `1.1.1.3` / `1.0.0.3` and **CleanBrowsing Adult Filter** `185.228.168.10`) and automatic UDP port 53 fallback. Any unlisted adult domain is automatically sinkholed by upstream DNS.
 * **Automatic Boot Recovery:** Automatically restarts the DNS sinkhole upon system boot via `BootCompletedReceiver`.
 
 ### 2. Universal Accessibility & On-Screen Guard (`ShieldAccessibilityService`)
@@ -89,10 +89,11 @@ Pre-compiled APKs are built directly by automated GitHub CI:
   * **Non-Intrusive Warning System:** Displays an instant Toast reminder and heads-up system notification with a 4-second throttle window—keeping users accountable **without interrupting typing or force-quitting their chat session**.
 * **Universal Screen Content Inspector:** Monitors on-screen window hierarchies across **any app** (including social apps, Reddit, and unlisted WebViews) for explicit adult titles or keywords, executing `GLOBAL_ACTION_BACK` and displaying a full-screen warning overlay.
 * **Incognito & Private Window Blocker:** Detects Incognito mode triggers and immediately closes the window.
-* **Intelligent NSFW Classifier (`NsfwContentDetector`):**
-  * Multilingual explicit terms (English, Spanish, Portuguese, French, German).
+* **Intelligent NSFW Classifier (`NsfwContentDetector` & `TrustedAppExemptions`):**
+  * Multilingual explicit terms (English, Spanish, Portuguese, French, German, Hindi/Hinglish & Devanagari, Arabic, Indonesian/Malay, Turkish, Russian, Italian).
   * Explicit URL path segment triggers (`/porn/`, `/xxx/`, `/hentai/`, `/nsfw/`, `/adult/`, `/cams/`, `/webcam/`).
-  * Explicit TLD filters (`.xxx`, `.adult`, `.porn`, `.sex`, `.sexy`, `.cam`, `.tube`).
+  * Explicit TLD filters (`.xxx`, `.adult`, `.porn`, `.sex`, `.sexy`, `.cam`, `.tube`) ignoring purely numeric non-scheme tokens (e.g. `10.XXX`).
+  * Context-aware `"xxx"` accounting/masked-number guard (ignoring `1234-XXX-5678`, `A/C XXX`, `₹XXX`, `$XXX` in plain text while keeping URLs, search queries, and explicit `"xxx"` phrases blocked) plus fixed `TrustedAppExemptions` for accounting/finance apps.
   * Comprehensive query parameter extractor (`?q=`, `&search_query=`, `?search=`, `?keyword=`, `?term=`, `?p=`, `?w=`).
   * Word-boundary regex matching (`(^|[^a-z0-9])keyword([^a-z0-9]|$)`) on short terms to prevent false positives on harmless words ("essex", "sussex", "analysis", "canal", "documentary").
 * **Settings Anti-Tamper Guard (`SettingsTamperGuard`):** Inspects `com.android.settings` to prevent unauthorized navigation into:

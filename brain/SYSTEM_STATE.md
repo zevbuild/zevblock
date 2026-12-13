@@ -4,7 +4,7 @@ This document reflects the current operational state, implemented features, veri
 
 ---
 
-## 🟢 Operational Status (Version 3.0 / Build 17)
+## 🟢 Operational Status (v2026.12.13.15 / Build 32)
 
 | Component / Subsystem | Status | Description |
 | :--- | :--- | :--- |
@@ -21,7 +21,8 @@ This document reflects the current operational state, implemented features, veri
 | **Jetpack Compose UI** | ✅ Stable | 4-tab Calm Fortress UI (`Shield`, `Rules`, `Partner`, `Settings`), ISO QR Vault, Guided Setup Sheet, Live DNS Modal, Diagnostic Log Viewer. |
 | **In-App Log System** | ✅ Stable | `AppLogger`, rotating `LogStore` (`filesDir/logs/`), privacy redaction, and `LogViewerScreen` with filter/search/export/clear. |
 | **Boot Auto-Start** | ✅ Stable | Restarts VPN on system boot (`BootCompletedReceiver`) when unlocked and previously active. |
-| **Crash Protection & Updates**| ✅ Stable | `CrashGuardManager` recovery and GitHub Releases OTA checking via `AppUpdateManager`. |
+| **Crash Protection & Updates**| ✅ Stable | `CrashGuardManager` recovery, GitHub Releases OTA auto-fetch/download, SHA-256 & signature verification, and Device Owner `PackageInstaller` self-updates. |
+| **Encrypted DoH Upstream** | ✅ Stable | RFC 8484 DNS-over-HTTPS (`DohUpstreamClient`) with pinned family-safe bootstrap IPs and UDP 53 fallback. |
 
 ---
 

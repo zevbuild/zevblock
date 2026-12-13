@@ -12,7 +12,7 @@ This document details the languages, SDK targets, build configurations, dependen
 | **Language** | Kotlin 2.2.10 | Target JVM bytecode: Java 11 (`JavaVersion.VERSION_11`) |
 | **UI Framework** | Jetpack Compose + Material 3 | Compose BOM `2024.09.00` |
 | **Build System** | Gradle (Kotlin DSL `.gradle.kts`) | AGP (Android Gradle Plugin) `9.1.1` |
-| **Packaging Version** | VersionCode `13`, VersionName `2.2` | Defined in `app/build.gradle.kts` |
+| **Packaging Version** | VersionCode `32`, VersionName `2026.12.13.15` | Defined in `app/build.gradle.kts` (`version.json`) |
 
 ---
 
@@ -24,6 +24,8 @@ This document details the languages, SDK targets, build configurations, dependen
   - `androidx.activity:activity-compose:1.10.1`
   - `androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7`
   - `androidx.lifecycle:lifecycle-runtime-compose:2.8.7`
+- **Networking (DoH)**:
+  - `com.squareup.okhttp3:okhttp:4.10.0` (`DohUpstreamClient` RFC 8484 DoH upstream)
 - **Concurrency**:
   - `kotlinx-coroutines-core:1.10.2`
   - `kotlinx-coroutines-android:1.10.2`
@@ -75,5 +77,5 @@ Run these commands from the root directory of the workspace:
 
 - **Secrets Plugin**: Configured to read `.env` (template located at `.env.example`).
 - **Signing Configurations**:
-  - `debugConfig`: Uses default Android debug key at root `debug.keystore`.
+  - `debugConfig`: Uses persistent `DEBUG_KEYSTORE_BASE64` GitHub Actions secret (`debug.keystore`, gitignored) so CI APKs share the same certificate for in-place upgrades.
   - `release`: Configured to use environment variables (`KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`) or fallback `my-upload-key.jks`.

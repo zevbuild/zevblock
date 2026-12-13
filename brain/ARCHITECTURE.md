@@ -49,10 +49,11 @@ This document describes the architectural layout, core design patterns, componen
   - Routes **only port 53** traffic through the TUN interface. All standard TCP/UDP payload traffic flows direct via cellular/Wi-Fi interfaces without overhead.
 - **Sub-components**:
   - `DnsPacketParser`: Parses raw UDP datagrams into structured DNS queries (domain name, record type).
-  - `DomainBlocklistMatcher`: Evaluates requested domains using hierarchical label suffix matching against top adult CDNs and known adult domains.
+  - `DomainBlocklistMatcher`: Evaluates requested domains using hierarchical label suffix matching against immutable adult seeds, synced open-source adult feeds (`HaGeZi NSFW`, `StevenBlack Porn`, `OISD NSFW`), and custom user rules.
+  - `OpenSourceFilterManager` & `FilterSyncJobService`: Fetches, caches atomically (`filesDir/filter_feeds/`), and hot-swaps curated open-source adult lists every 24h over Wi-Fi (`JobScheduler`), enforced non-bypassably in Tier 1.
   - `SafeSearchManager`: Intercepts queries to Google, YouTube, Bing, Yahoo, DuckDuckGo, Brave, and Qwant, returning hardcoded SafeSearch VIP A/AAAA records.
   - `DnsPacketBuilder`: Constructs standard DNS response packets (`A 0.0.0.0` or VIP answers) directly in-memory.
-  - **Upstream Forwarding**: Allowed queries are forwarded asynchronously via coroutines to Cloudflare Family (`1.1.1.3`) or CleanBrowsing Adult Filter (`185.228.168.10`).
+  - **Upstream Forwarding (`DohUpstreamClient`)**: Allowed queries are forwarded over encrypted RFC 8484 DNS-over-HTTPS (`family.cloudflare-dns.com` / `doh.cleanbrowsing.org` with pinned bootstrap IPs) with automatic UDP port 53 fallback.
 
 ### 2. Screen & App Inspection Layer: Accessibility Shield
 - **Key Service**: `com.zevbuild.zevblock.accessibility.ShieldAccessibilityService`
@@ -61,7 +62,7 @@ This document describes the architectural layout, core design patterns, componen
   - Maintains strict node traversal depth limits and debounce timers to avoid UI stutter or battery consumption.
 - **Sub-components**:
   - `BrowserUrlExtractor`: Recognizes address bar view IDs across 30+ popular Android browsers (Chrome, Firefox, Brave, Samsung Internet, Opera, Kiwi, etc.) and extracts the current URL.
-  - `NsfwContentDetector`: Performs regex-based matching on extracted URLs, search parameters (`?q=`, `&search_query=`), and raw on-screen text. Uses word boundary boundaries (`\b`) to eliminate false positives on benign words (e.g., "essex", "analysis").
+  - `NsfwContentDetector` & `TrustedAppExemptions`: Performs Unicode word-boundary regex matching on extracted URLs, search parameters (`?q=`, `&search_query=`), and raw on-screen text across 12+ languages, with Option A accounting/masked `XXX` exclusions and fixed `TrustedAppExemptions` for accounting/finance apps.
   - `SettingsTamperGuard`: Detects navigation within `com.android.settings`. If user attempts to enter App Info, force-stop ZevBlock, or disable Accessibility/Device Admin privileges, it immediately dispatches `GLOBAL_ACTION_BACK` or navigates home.
 
 ### 3. Device Governance & Anti-Tamper Layer
@@ -93,4 +94,4 @@ This document describes the architectural layout, core design patterns, componen
 - `AppLogger` & `LogStore`: Privacy-safe rotating JSONL diagnostic logger (`filesDir/logs/zevblock.log` + `.1`, 512 KB / 2,000 entries) with 400-entry RAM `StateFlow` ring buffer, URL/secret redaction, `FileProvider` export, and in-app `LogViewerScreen` accessible from Settings.
 - `BootCompletedReceiver`: Automatically reboots VPN when user-unlocked and VPN was expected active.
 - `CrashGuardManager`: Global uncaught exception safeguard & coroutine exception handler backed by `AppLogger` and `LogStore`.
-- `AppUpdateManager`: Checks GitHub Releases API for OTA updates, verifies `DownloadManager` completion, and surfaces install prompts cleanly.
+- `AppUpdateManager`: Checks GitHub Releases API on foreground resume (30-min cooldown), auto-downloads verified APKs, checks SHA-256 & signing certificates, and supports Device Owner `PackageInstaller.Session` self-updates.

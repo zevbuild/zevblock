@@ -28,6 +28,9 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 22:53] - Update Project Documentation
+- **Change:** Synchronized `README.md`, `brain/ARCHITECTURE.md`, `brain/TECH_STACK.md`, and `brain/SYSTEM_STATE.md` with v2026.12.13.15 features (persistent CI signing & `.sha256` assets, auto-updating OTA & Device Owner self-updates, 24h open-source adult filter feeds, encrypted DoH upstream, Option A/B accounting `XXX` exemptions, and multi-language lexicon).
+
 ### [2026-12-13 22:47] - Fix Numeric Host TLD False Positive & Async Preset Test Wait
 - **Problem:** In CI run `49138819424` (`136/138` passed), `Ref 10.XXX` matched `explicitTldHostRegex` as an Explicit TLD `.xxx`, and `customRulesScreen_disablingPresetOrAutoSyncInvokesPartnerGate` asserted before `Dispatchers.IO` preset update completed.
 - **Change:** Updated `matchExplicitTld` in `NsfwContentDetector.kt` to skip all-numeric non-scheme host labels (`10.xxx`), and added `composeRule.waitUntil` in `OpenSourceFilterAndExemptionTest.kt`.
