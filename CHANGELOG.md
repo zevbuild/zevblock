@@ -8,6 +8,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.4] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.4` (`versionCode 21`)
+- **Commit:** `8e7fe34`
+- **Summary:** Fix missing VpnService import in MainActivity
+
 ## [v2026.12.13.3] - 2026-12-13
 
 - **Type:** Release

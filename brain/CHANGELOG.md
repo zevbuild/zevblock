@@ -28,6 +28,20 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 20:52] - Restore Missing VpnService Import in MainActivity
+- **AI Agent / Model**: Antigravity
+- **Objective**: Fix `:app:compileDebugKotlin` build failure on CI (`Unresolved reference 'VpnService'` in `MainActivity.kt:287`).
+- **Files Modified / Created**:
+  - `app/src/main/java/com/zevbuild/zevblock/MainActivity.kt` - Restored `import android.net.VpnService`.
+- **Key Changes & Architecture Impact**:
+  - Resolves Kotlin compilation error for `VpnService.prepare(context)` in `startVpnInternal()`.
+- **Security, Battery & Privacy Audit**:
+  - Import-only fix; no security, battery, or privacy behavior altered.
+- **Verification**:
+  - Triggered after inspecting GitHub Actions CI run `49125987945` (`--log-failed`); re-releasing via `.\scripts\release.cmd` to verify `assembleDebug`, `testDebugUnitTest`, and APK packaging on CI.
+- **Next Steps / Open Items**:
+  - Confirm CI run passes and produces APK artifact.
+
 ### [2026-12-13 20:40] - In-App Log System & Comprehensive Bug/UI Remediation
 - **AI Agent / Model**: Antigravity (Swarm Coordinator + `logger-dev`, `vpn-fixer`, `sec-a11y-fixer`, `ui-fixer`, `verifier`, `adb-inspector`)
 - **Objective**: Implement the privacy-safe rotating In-App Diagnostic Log System (`AppLogger`, `LogStore`, `LogViewerScreen`, instrumentation, unit tests) and fix all 29 verified functional, security, DNS/VPN, accessibility, and device-confirmed UI/UX bugs.

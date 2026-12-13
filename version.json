@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.3",
+    "tag":  "v2026.12.13.4",
     "branch":  "main",
-    "commit":  "08195ce",
-    "releasedAt":  "2026-12-13T15:10:11Z",
-    "summary":  "Add in-app log system and fix 29 security, VPN, accessibility, and UI bugs",
-    "versionCode":  20,
-    "versionName":  "2026.12.13.3"
+    "commit":  "8e7fe34",
+    "releasedAt":  "2026-12-13T15:22:12Z",
+    "summary":  "Fix missing VpnService import in MainActivity",
+    "versionCode":  21,
+    "versionName":  "2026.12.13.4"
 }
