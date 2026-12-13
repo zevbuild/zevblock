@@ -75,10 +75,14 @@ class StatsAndUpdaterEnhancementTest {
 
     private fun defaultDeviceOwnerStatus() = DeviceOwnerStatus(
         isDeviceOwner = false,
+        isProfileOwner = false,
         isAdminActive = false,
-        isPrivateDnsLocked = false,
-        isSafeBootDisabled = false,
-        isUninstallBlocked = false
+        isUninstallBlocked = false,
+        isSafeModeBlocked = false,
+        isPrivateDnsBlocked = false,
+        alwaysOnVpnPackage = null,
+        adbCommand = "",
+        shizukuCommand = ""
     )
 
     private fun sha256Of(bytes: ByteArray): String {
