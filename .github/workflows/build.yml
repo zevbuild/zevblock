@@ -32,16 +32,34 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Restore or Generate Debug Keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           echo "Setting up debug keystore for APK signing..."
-          if [ -f debug.keystore.base64 ]; then
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "Decoding debug.keystore from DEBUG_KEYSTORE_BASE64 secret"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+          elif [ -f debug.keystore.base64 ]; then
             echo "Decoding debug.keystore from debug.keystore.base64"
             base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            echo "Generating new debug.keystore with keytool"
+          elif [ -f debug.keystore ]; then
+            echo "Using existing debug.keystore"
+          else
+            case "${GITHUB_REF:-}" in
+              refs/tags/v*)
+                echo "ERROR: No persistent debug keystore found (DEBUG_KEYSTORE_BASE64 secret is missing) for release tag ${GITHUB_REF}." >&2
+                exit 1
+                ;;
+            esac
+            echo "Generating new debug.keystore with keytool (non-tag fallback)"
             keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
+          if [ ! -s debug.keystore ]; then
+            echo "ERROR: debug.keystore is missing or empty." >&2
+            exit 1
+          fi
           ls -la debug.keystore
+          keytool -list -v -keystore debug.keystore -storepass android
 
       - name: Setup Environment Files
         run: |
