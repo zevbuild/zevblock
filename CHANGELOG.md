@@ -6,6 +6,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 ---
 
 
+
+## [v2026.12.13.2] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.2` (`versionCode 19`)
+- **Commit:** `6feafa0`
+- **Summary:** Add .gitattributes for hook line endings
+
 ## [v2026.12.13.1] - 2026-12-13
 
 - **Type:** Release

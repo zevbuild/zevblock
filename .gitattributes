@@ -1,0 +1,7 @@
+# Keep shell scripts and Git hooks LF-only across Windows/Linux/macOS
+.githooks/* text eol=lf
+*.sh text eol=lf
+
+# Windows batch wrappers
+*.cmd text eol=crlf
+*.bat text eol=crlf
