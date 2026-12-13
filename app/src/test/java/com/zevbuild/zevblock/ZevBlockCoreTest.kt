@@ -28,6 +28,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowVpnService
 import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.StringReader
@@ -637,19 +638,31 @@ class ZevBlockCoreTest {
         val prefs = ZevBlockPreferences(app)
         val receiver = BootCompletedReceiver()
 
-        // 1. When VPN was intentionally paused (expectedActive = false), boot must NOT start VPN
-        prefs.setVpnExpectedActive(false)
-        Shadows.shadowOf(app).clearStartedServices()
-        receiver.onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
-        assertNull(Shadows.shadowOf(app).nextStartedService)
+        try {
+            // 1. When VPN was intentionally paused (expectedActive = false), boot must NOT start VPN even if consent is granted
+            ShadowVpnService.setPrepareResult(null)
+            prefs.setVpnExpectedActive(false)
+            Shadows.shadowOf(app).clearStartedServices()
+            receiver.onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertNull(Shadows.shadowOf(app).nextStartedService)
 
-        // 2. When expectedActive = true and VpnService.prepare returns null (consent granted), boot starts VPN
-        prefs.setVpnExpectedActive(true)
-        Shadows.shadowOf(app).clearStartedServices()
-        receiver.onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
-        val started = Shadows.shadowOf(app).nextStartedService
-        assertNotNull("Expected VPN service start when vpn_expected_active=true", started)
-        assertEquals(DnsBlockerVpnService::class.java.name, started?.component?.className)
+            // 2. When expectedActive = true but VpnService.prepare returns non-null Intent, boot must NOT start VPN
+            ShadowVpnService.setPrepareResult(Intent("android.net.vpn.CONFIRM"))
+            prefs.setVpnExpectedActive(true)
+            Shadows.shadowOf(app).clearStartedServices()
+            receiver.onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+            assertNull(Shadows.shadowOf(app).nextStartedService)
+
+            // 3. When expectedActive = true and VpnService.prepare returns null (consent granted), boot starts VPN
+            ShadowVpnService.setPrepareResult(null)
+            Shadows.shadowOf(app).clearStartedServices()
+            receiver.onReceive(app, Intent(Intent.ACTION_BOOT_COMPLETED))
+            val started = Shadows.shadowOf(app).nextStartedService
+            assertNotNull("Expected VPN service start when vpn_expected_active=true", started)
+            assertEquals(DnsBlockerVpnService::class.java.name, started?.component?.className)
+        } finally {
+            ShadowVpnService.setPrepareResult(null)
+        }
     }
 
     // =========================================================================

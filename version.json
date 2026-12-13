@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.5",
+    "tag":  "v2026.12.13.6",
     "branch":  "main",
-    "commit":  "e544033",
-    "releasedAt":  "2026-12-13T15:29:45Z",
-    "summary":  "Fix 6 unit test and runtime edge cases",
-    "versionCode":  22,
-    "versionName":  "2026.12.13.5"
+    "commit":  "78c3610",
+    "releasedAt":  "2026-12-13T15:35:57Z",
+    "summary":  "Configure ShadowVpnService in BootCompletedReceiver unit test",
+    "versionCode":  23,
+    "versionName":  "2026.12.13.6"
 }

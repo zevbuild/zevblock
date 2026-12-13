@@ -10,6 +10,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.6] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.6` (`versionCode 23`)
+- **Commit:** `78c3610`
+- **Summary:** Configure ShadowVpnService in BootCompletedReceiver unit test
+
 ## [v2026.12.13.5] - 2026-12-13
 
 - **Type:** Release

@@ -28,6 +28,10 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 21:08] - Configure ShadowVpnService in BootCompletedReceiver Unit Test
+- **Problem:** `ZevBlockCoreTest.bootCompletedReceiver_respectsVpnExpectedActiveFlag` failed because Robolectric's `ShadowVpnService.prepare()` returns a non-null confirmation `Intent` by default unless explicitly configured with `ShadowVpnService.setPrepareResult(null)`.
+- **Change:** Updated `bootCompletedReceiver_respectsVpnExpectedActiveFlag` in `app/src/test/java/com/zevbuild/zevblock/ZevBlockCoreTest.kt` to test paused (`expectedActive=false`), unconsented (`prepare != null`), and consented (`ShadowVpnService.setPrepareResult(null)`) boot cases cleanly.
+
 ### [2026-12-13 21:00] - Fix 6 Unit/Robolectric Test & Runtime Edge Cases
 - **AI Agent / Model**: Antigravity
 - **Objective**: Fix the 6 failing unit/Robolectric tests surfaced in CI run `49127247202` (out of 98 tests, with Debug APK already compiling cleanly).
