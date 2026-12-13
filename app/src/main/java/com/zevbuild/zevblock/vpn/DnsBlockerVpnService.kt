@@ -31,6 +31,7 @@ import com.zevbuild.zevblock.core.dns.DnsPacketBuilder
 import com.zevbuild.zevblock.core.dns.DnsPacketParser
 import com.zevbuild.zevblock.core.dns.DnsQuestion
 import com.zevbuild.zevblock.core.dns.DnsRecordType
+import com.zevbuild.zevblock.core.dns.DohUpstreamClient
 import com.zevbuild.zevblock.core.dns.DomainBlocklistMatcher
 import com.zevbuild.zevblock.core.dns.FilterSyncJobService
 import com.zevbuild.zevblock.core.dns.IpUdpPacket
@@ -848,32 +849,38 @@ open class DnsBlockerVpnService : VpnService() {
     }
 
     /**
-     * Forwards a query to upstream Adult-Filtering DNS resolvers
-     * (Cloudflare Family 1.1.1.3 / CleanBrowsing / AdGuard Family)
-     * using a fresh protected UDP socket per attempt so late replies never poison subsequent servers.
+     * Forwards a query to upstream Adult-Filtering DNS resolvers:
+     * tries encrypted DoH first when [isDohEnabled] is true, and falls back cleanly
+     * to protected UDP port 53 family-safe resolvers on failure/timeout.
      */
-    private fun forwardUpstreamDns(incomingIpPacket: IpUdpPacket, dnsQuery: ParsedDnsQuery, fos: FileOutputStream) {
+    private suspend fun forwardUpstreamDns(incomingIpPacket: IpUdpPacket, dnsQuery: ParsedDnsQuery, fos: FileOutputStream) {
         try {
             if (!_isRunning.value) return
             val upstreamServers = buildUpstreamServerList(preferIpv6 = incomingIpPacket.isIpv6)
-            val result = queryProtectedUpstream(dnsQuery.rawQueryBytes, dnsQuery, upstreamServers)
+            val resolution = resolveUpstreamDnsWithFallback(
+                dnsQuery = dnsQuery,
+                upstreamServers = upstreamServers,
+                udpLookup = { servers -> queryProtectedUpstream(dnsQuery.rawQueryBytes, dnsQuery, servers) }
+            )
 
             if (!_isRunning.value) return
 
-            if (result != null) {
-                val (dnsAnswerPayload, resolvedIp) = result
-                val resolverLabel = resolverLabelForIp(resolvedIp)
-                val outPackets = DnsPacketBuilder.wrapDnsResponsePacketsInUdpIp(incomingIpPacket, dnsAnswerPayload, TUN_MTU)
+            if (resolution != null) {
+                val outPackets = DnsPacketBuilder.wrapDnsResponsePacketsInUdpIp(
+                    incomingIpPacket,
+                    resolution.responseBytes,
+                    TUN_MTU
+                )
                 writePacketsToTun(fos, outPackets)
 
                 val allowedCount = _allowedQueries.incrementAndGet()
                 allowedQueriesCount.value = allowedCount
                 logDnsEvent(
                     domain = dnsQuery.question.name,
-                    type = "Allowed ($resolvedIp)",
+                    type = "Allowed (${resolution.sourceTag})",
                     isBlocked = false,
                     isSafeSearch = false,
-                    reason = "Tier 3 Allowed: Resolved via $resolverLabel"
+                    reason = "Tier 3 Allowed: Resolved via ${resolution.resolverLabel}"
                 )
                 statsManager?.recordDnsQuery(isBlocked = false, isSafeSearch = false)
             } else {
@@ -1157,6 +1164,55 @@ open class DnsBlockerVpnService : VpnService() {
         val blocklistMatcher = DomainBlocklistMatcher()
         val safeSearchManager = SafeSearchManager()
         var statsManager: com.zevbuild.zevblock.core.stats.ProtectionStatsManager? = null
+
+        @Volatile
+        var isDohEnabled: Boolean = true
+
+        @Volatile
+        var dohProviderId: String = ZevBlockPreferences.DOH_PROVIDER_CLOUDFLARE_FAMILY
+
+        internal data class UpstreamResolution(
+            val responseBytes: ByteArray,
+            val sourceTag: String,
+            val resolverLabel: String
+        )
+
+        internal suspend fun resolveUpstreamDnsWithFallback(
+            dnsQuery: ParsedDnsQuery,
+            upstreamServers: List<String>,
+            udpLookup: (List<String>) -> Pair<ByteArray, String>?
+        ): UpstreamResolution? {
+            if (isDohEnabled) {
+                val provider = dohProviderId
+                val dohResult = DohUpstreamClient.query(
+                    queryWire = dnsQuery.rawQueryBytes,
+                    expectedQuery = dnsQuery,
+                    providerId = provider
+                )
+                if (dohResult != null) {
+                    _lastUpstreamLatencyMs.value = dohResult.latencyMs
+                    _activeUpstreamLabel.value = dohResult.providerLabel
+                    return UpstreamResolution(
+                        responseBytes = dohResult.responseBytes,
+                        sourceTag = "DoH",
+                        resolverLabel = dohResult.providerLabel
+                    )
+                }
+                AppLogger.w(
+                    LogCategory.DNS,
+                    TAG,
+                    "DoH upstream failed or timed out (provider=$provider); falling back to protected UDP 53"
+                )
+            }
+
+            val udpResult = udpLookup(upstreamServers) ?: return null
+            val (dnsAnswerPayload, resolvedIp) = udpResult
+            return UpstreamResolution(
+                responseBytes = dnsAnswerPayload,
+                sourceTag = resolvedIp,
+                resolverLabel = resolverLabelForIp(resolvedIp)
+            )
+        }
 
         private fun resolverLabelForIp(ip: String): String = when (ip) {
             UPSTREAM_DNS_CLOUDFLARE_IPV4_1, UPSTREAM_DNS_CLOUDFLARE_IPV4_2,
