@@ -9,6 +9,8 @@ import android.util.Log
 import com.zevbuild.zevblock.core.diagnostics.AppLogger
 import com.zevbuild.zevblock.core.diagnostics.CrashGuardManager
 import com.zevbuild.zevblock.core.diagnostics.LogCategory
+import com.zevbuild.zevblock.core.dns.FilterSyncJobService
+import com.zevbuild.zevblock.core.dns.OpenSourceFilterManager
 import com.zevbuild.zevblock.core.prefs.ZevBlockPreferences
 import com.zevbuild.zevblock.vpn.DnsBlockerVpnService
 
@@ -35,6 +37,8 @@ class BootCompletedReceiver : BroadcastReceiver() {
 
                     CrashGuardManager.initContext(context)
                     ZevBlockPreferences.applyFromStorage(context)
+                    OpenSourceFilterManager.init(context)
+                    FilterSyncJobService.schedulePeriodicSync(context)
 
                     val vpnExpected = ZevBlockPreferences.isVpnExpectedActive(context)
                     if (!vpnExpected) {

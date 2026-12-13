@@ -101,6 +101,12 @@
             </intent-filter>
         </receiver>
 
+        <!-- Periodic Open-Source Adult Filter Sync JobService -->
+        <service
+            android:name=".core.dns.FilterSyncJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <!-- FileProvider for secure APK package installation -->
         <provider
             android:name="androidx.core.content.FileProvider"

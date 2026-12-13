@@ -14,6 +14,8 @@ import java.util.concurrent.ConcurrentHashMap
 class DomainBlocklistMatcher {
 
     private val immutableAdultDomains = HashSet<String>(512)
+    @Volatile
+    private var syncedAdultDomains: Set<String> = emptySet()
     private val trackerAndHostDomains = HashSet<String>(512)
     private val allowedDomains = HashSet<String>()
     private val customRules = HashSet<String>()
@@ -27,17 +29,44 @@ class DomainBlocklistMatcher {
     }
 
     /**
+     * Atomically replaces the active open-source synced adult domain set.
+     * Passing an empty set clears synced adult domains without touching built-in immutable seeds.
+     */
+    fun replaceSyncedAdultDomains(newSet: Set<String>) {
+        if (newSet.isEmpty()) {
+            syncedAdultDomains = emptySet()
+            return
+        }
+        val capacity = (newSet.size * 4) / 3 + 1
+        val normalized = HashSet<String>(capacity)
+        for (raw in newSet) {
+            val clean = raw.lowercase().trimEnd('.')
+            if (isValidDomain(clean)) {
+                normalized.add(clean)
+            }
+        }
+        syncedAdultDomains = normalized
+    }
+
+    fun getSyncedAdultRuleCount(): Int = syncedAdultDomains.size
+
+    /**
      * Checks if a domain or any of its parent domain suffixes is blocked.
      * Hierarchy matching ensures that blocking "tracker.com" automatically blocks "ads.us.tracker.com".
      */
     fun isBlocked(rawDomain: String): BlockResult {
         val domain = rawDomain.lowercase().trimEnd('.')
 
-        // 1. Hierarchical Blocklist Suffix Match against IMMUTABLE Adult Seed & CDN rules.
-        // Hardcoded adult blocks can NEVER be bypassed, allowlisted, or removed.
+        // 1. Hierarchical Blocklist Suffix Match against IMMUTABLE Adult Seed, CDN, & Synced Adult rules.
+        // Adult blocks can NEVER be bypassed, allowlisted, or removed.
         val adultMatch = synchronized(lock) { findMatchingRuleInSet(domain, immutableAdultDomains) }
         if (adultMatch != null) {
-            return BlockResult(isBlocked = true, matchedRule = adultMatch, reason = "Adult Shield Blocklist")
+            return BlockResult(isBlocked = true, matchedRule = adultMatch, reason = REASON_ADULT_SHIELD)
+        }
+
+        val syncedAdultMatch = findMatchingRuleInSet(domain, syncedAdultDomains)
+        if (syncedAdultMatch != null) {
+            return BlockResult(isBlocked = true, matchedRule = syncedAdultMatch, reason = REASON_OPEN_SOURCE_ADULT)
         }
 
         // 2. Check Allowlist (Applies cleanly to non-adult trackers, StevenBlack hosts, and custom rules)
@@ -62,6 +91,7 @@ class DomainBlocklistMatcher {
     }
 
     private fun findMatchingRuleInSet(domain: String, set: Set<String>): String? {
+        if (set.isEmpty() || domain.isEmpty()) return null
         var current = domain
         while (current.isNotEmpty()) {
             if (set.contains(current)) return current
@@ -73,39 +103,16 @@ class DomainBlocklistMatcher {
     }
 
     /**
-     * Streams and indexes a StevenBlack hosts format file or string.
+     * Streams and indexes a hosts, wildcard, plain-domain, or Adblock domain list.
      * Line-by-line streaming avoids high memory spikes during parsing.
      */
     fun loadFromReader(reader: BufferedReader): Int {
-        var count = 0
         val localSet = ArrayList<String>(10_000)
-
-        reader.useLines { lines ->
-            for (rawLine in lines) {
-                val cleanLine = rawLine.trim()
-                if (cleanLine.isEmpty() || cleanLine.startsWith("#")) continue
-
-                // Strip inline comment
-                val noComment = cleanLine.substringBefore('#').trim()
-                val parts = noComment.split(Regex("\\s+"))
-
-                val candidate = when {
-                    parts.size >= 2 && (parts[0] == "0.0.0.0" || parts[0] == "127.0.0.1") -> parts[1]
-                    parts.size == 1 && !parts[0].contains(":") -> parts[0]
-                    else -> null
-                }
-
-                if (candidate != null && isValidDomain(candidate)) {
-                    val normalized = candidate.lowercase().trimEnd('.')
-                    localSet.add(normalized)
-                    count++
-                }
-            }
-        }
+        val count = parseFeedInto(reader, localSet)
 
         val totalRules = synchronized(lock) {
             trackerAndHostDomains.addAll(localSet)
-            immutableAdultDomains.size + trackerAndHostDomains.size
+            immutableAdultDomains.size + syncedAdultDomains.size + trackerAndHostDomains.size
         }
 
         Log.i(TAG, "Loaded $count rules from StevenBlack hosts. Total baseline rules in memory: $totalRules")
@@ -144,6 +151,17 @@ class DomainBlocklistMatcher {
 
     fun isHardcodedAdultDomain(rawDomain: String): Boolean {
         val domain = rawDomain.lowercase().trimEnd('.')
+        return synchronized(lock) { findMatchingRuleInSet(domain, immutableAdultDomains) != null } ||
+            findMatchingRuleInSet(domain, syncedAdultDomains) != null
+    }
+
+    fun isSyncedAdultDomain(rawDomain: String): Boolean {
+        val domain = rawDomain.lowercase().trimEnd('.')
+        return findMatchingRuleInSet(domain, syncedAdultDomains) != null
+    }
+
+    internal fun isImmutableSeedAdultDomain(rawDomain: String): Boolean {
+        val domain = rawDomain.lowercase().trimEnd('.')
         return synchronized(lock) { findMatchingRuleInSet(domain, immutableAdultDomains) != null }
     }
 
@@ -171,13 +189,9 @@ class DomainBlocklistMatcher {
     }
 
     fun getRuleCount(): Int {
-        return synchronized(lock) { immutableAdultDomains.size + trackerAndHostDomains.size + customRules.size }
-    }
-
-    private fun isValidDomain(domain: String): Boolean {
-        if (domain.isEmpty() || domain.length > 253) return false
-        if (domain == "localhost" || domain == "localhost.localdomain" || domain == "broadcasthost" || domain == "0.0.0.0") return false
-        return domain.contains('.') && !domain.startsWith(".") && !domain.endsWith(".")
+        return synchronized(lock) {
+            immutableAdultDomains.size + trackerAndHostDomains.size + customRules.size
+        } + syncedAdultDomains.size
     }
 
     /**
@@ -397,6 +411,142 @@ class DomainBlocklistMatcher {
 
     companion object {
         private const val TAG = "DomainBlocklist"
+        const val REASON_ADULT_SHIELD = "Adult Shield Blocklist"
+        const val REASON_OPEN_SOURCE_ADULT = "Open-Source Adult Filter"
+
+        internal fun parseFeedInto(reader: BufferedReader, target: MutableCollection<String>): Int {
+            var count = 0
+            reader.use { br ->
+                while (true) {
+                    val rawLine = br.readLine() ?: break
+                    val parsed = parseDomainFromLine(rawLine) ?: continue
+                    target.add(parsed)
+                    count++
+                }
+            }
+            return count
+        }
+
+        /**
+         * Zero-regex line parser supporting:
+         * - hosts lines (`0.0.0.0 domain`, `127.0.0.1 domain`, with optional `# comment`)
+         * - wildcard lines (`*.domain`)
+         * - plain domain lines (`domain`)
+         * - Adblock domain lines (`||domain^` and `||domain^$modifier`)
+         */
+        internal fun parseDomainFromLine(rawLine: String): String? {
+            val len = rawLine.length
+            var start = 0
+            while (start < len && rawLine[start].isWhitespace()) start++
+            if (start >= len) return null
+
+            val firstChar = rawLine[start]
+            if (firstChar == '#' || firstChar == '!' || firstChar == '[') return null
+            if (firstChar == '@' && start + 1 < len && rawLine[start + 1] == '@') return null
+
+            var end = start
+            while (end < len && rawLine[end] != '#') end++
+            while (end > start && rawLine[end - 1].isWhitespace()) end--
+            if (end <= start) return null
+
+            val t1Start = start
+            var t1End = t1Start
+            while (t1End < end && !rawLine[t1End].isWhitespace()) t1End++
+
+            var t2Start = t1End
+            while (t2Start < end && rawLine[t2Start].isWhitespace()) t2Start++
+
+            val rawToken: String
+            if (t2Start < end) {
+                val isHostsPrefix =
+                    regionEquals(rawLine, t1Start, t1End, "0.0.0.0") ||
+                        regionEquals(rawLine, t1Start, t1End, "127.0.0.1")
+                if (!isHostsPrefix) return null
+
+                var t2End = t2Start
+                while (t2End < end && !rawLine[t2End].isWhitespace()) t2End++
+                rawToken = rawLine.substring(t2Start, t2End)
+            } else {
+                rawToken = rawLine.substring(t1Start, t1End)
+            }
+
+            return normalizeParsedToken(rawToken)
+        }
+
+        private fun normalizeParsedToken(token: String): String? {
+            if (token.isEmpty()) return null
+
+            var candidate = when {
+                token.startsWith("||") -> {
+                    var body = token.substring(2)
+                    val caretIdx = body.indexOf('^')
+                    if (caretIdx >= 0) {
+                        body = body.substring(0, caretIdx)
+                    } else {
+                        val dollarIdx = body.indexOf('$')
+                        if (dollarIdx >= 0) {
+                            body = body.substring(0, dollarIdx)
+                        }
+                    }
+                    if (body.startsWith("*.")) {
+                        body = body.substring(2)
+                    }
+                    body
+                }
+                token.startsWith("*.") -> token.substring(2)
+                else -> {
+                    if (token.indexOf(':') >= 0) return null
+                    token
+                }
+            }
+
+            candidate = candidate.lowercase().trimEnd('.')
+            return if (isValidDomain(candidate)) candidate else null
+        }
+
+        private fun regionEquals(source: String, start: Int, end: Int, literal: String): Boolean {
+            if (end - start != literal.length) return false
+            for (i in literal.indices) {
+                if (source[start + i] != literal[i]) return false
+            }
+            return true
+        }
+
+        internal fun isValidDomain(domain: String): Boolean {
+            val len = domain.length
+            if (len < 3 || len > 253) return false
+            if (domain == "localhost" ||
+                domain == "localhost.localdomain" ||
+                domain == "broadcasthost" ||
+                domain == "0.0.0.0" ||
+                domain == "127.0.0.1" ||
+                domain == "255.255.255.255"
+            ) {
+                return false
+            }
+            if (domain[0] == '.' || domain[len - 1] == '.' || domain[0] == '-' || domain[len - 1] == '-') {
+                return false
+            }
+            var hasDot = false
+            var prevDot = false
+            for (i in 0 until len) {
+                val c = domain[i]
+                if (c == '.') {
+                    if (prevDot) return false
+                    hasDot = true
+                    prevDot = true
+                } else {
+                    prevDot = false
+                    val validChar = (c in 'a'..'z') ||
+                        (c in '0'..'9') ||
+                        c == '-' ||
+                        c == '_' ||
+                        (c in 'A'..'Z')
+                    if (!validChar) return false
+                }
+            }
+            return hasDot
+        }
     }
 }
 

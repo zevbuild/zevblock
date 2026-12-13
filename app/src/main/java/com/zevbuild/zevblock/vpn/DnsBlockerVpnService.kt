@@ -32,7 +32,9 @@ import com.zevbuild.zevblock.core.dns.DnsPacketParser
 import com.zevbuild.zevblock.core.dns.DnsQuestion
 import com.zevbuild.zevblock.core.dns.DnsRecordType
 import com.zevbuild.zevblock.core.dns.DomainBlocklistMatcher
+import com.zevbuild.zevblock.core.dns.FilterSyncJobService
 import com.zevbuild.zevblock.core.dns.IpUdpPacket
+import com.zevbuild.zevblock.core.dns.OpenSourceFilterManager
 import com.zevbuild.zevblock.core.dns.ParsedDnsQuery
 import com.zevbuild.zevblock.core.dns.SafeSearchManager
 import com.zevbuild.zevblock.core.prefs.ZevBlockPreferences
@@ -166,6 +168,9 @@ open class DnsBlockerVpnService : VpnService() {
         } else {
             customRuleManager?.loadPersistedRules()
         }
+        OpenSourceFilterManager.init(applicationContext)
+        OpenSourceFilterManager.loadCachedFeedsIntoMatcher(applicationContext, blocklistMatcher)
+        FilterSyncJobService.schedulePeriodicSync(applicationContext)
     }
 
     private fun startVpn(): Boolean {
@@ -288,9 +293,14 @@ open class DnsBlockerVpnService : VpnService() {
 
             registerUnderlyingNetworkCallback()
 
+            scope.launch(sessionJob) {
+                OpenSourceFilterManager.syncIfDue(applicationContext, blocklistMatcher)
+            }
+
             val customDomainCount = blocklistMatcher.getCustomBlockedDomains().size
-            Log.i(TAG, "ZevBlock DNS Sinkhole established (ipv6=$hasIpv6, customDomains=$customDomainCount).")
-            AppLogger.i(LogCategory.VPN, TAG, "VPN established (ipv6=$hasIpv6, customDomains=$customDomainCount)")
+            val syncedAdultCount = blocklistMatcher.getSyncedAdultRuleCount()
+            Log.i(TAG, "ZevBlock DNS Sinkhole established (ipv6=$hasIpv6, customDomains=$customDomainCount, syncedAdult=$syncedAdultCount).")
+            AppLogger.i(LogCategory.VPN, TAG, "VPN established (ipv6=$hasIpv6, customDomains=$customDomainCount, syncedAdult=$syncedAdultCount)")
             return true
         } catch (t: Throwable) {
             Log.e(TAG, "Fatal error establishing VPN", t)
@@ -1227,13 +1237,26 @@ open class DnsBlockerVpnService : VpnService() {
             }
 
             if (blocklistMatcher.isHardcodedAdultDomain(clean)) {
-                return DomainLookupOutcome(
-                    domain = clean,
-                    category = DomainCategory.ADULT_SHIELD,
-                    title = "Adult Shield (Immutable)",
-                    detail = "Blocked permanently via local 0.0.0.0 sinkhole. Cannot be allowlisted.",
-                    isEditable = false
-                )
+                val isSyncedOnly = blocklistMatcher.isSyncedAdultDomain(clean) &&
+                    !blocklistMatcher.isImmutableSeedAdultDomain(clean)
+                return if (isSyncedOnly) {
+                    val matchedRule = blocklistMatcher.isBlocked(clean).matchedRule ?: clean
+                    DomainLookupOutcome(
+                        domain = clean,
+                        category = DomainCategory.ADULT_SHIELD,
+                        title = "Open-Source Adult Filter",
+                        detail = "Blocked permanently via local 0.0.0.0 sinkhole ($matchedRule). Cannot be allowlisted.",
+                        isEditable = false
+                    )
+                } else {
+                    DomainLookupOutcome(
+                        domain = clean,
+                        category = DomainCategory.ADULT_SHIELD,
+                        title = "Adult Shield (Immutable)",
+                        detail = "Blocked permanently via local 0.0.0.0 sinkhole. Cannot be allowlisted.",
+                        isEditable = false
+                    )
+                }
             }
 
             val blockRes = blocklistMatcher.isBlocked(clean)
