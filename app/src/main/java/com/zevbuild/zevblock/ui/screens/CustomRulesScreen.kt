@@ -85,8 +85,10 @@ import com.zevbuild.zevblock.ui.components.formatDurationClock
 import com.zevbuild.zevblock.ui.theme.ZevTheme
 import com.zevbuild.zevblock.vpn.DnsBlockerVpnService
 import com.zevbuild.zevblock.vpn.DomainCategory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -512,12 +514,14 @@ fun CustomRulesScreen(
                     onSyncNow = {
                         scope.launch {
                             val ok = OpenSourceFilterManager.syncNow(context, bypassWifiCheck = true)
-                            onRulesChanged()
-                            Toast.makeText(
-                                context,
-                                if (ok) "Open-source adult filter feeds synced." else "Filter sync could not complete.",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            withContext(Dispatchers.Main) {
+                                onRulesChanged()
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Open-source adult filter feeds synced." else "Filter sync could not complete.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     },
                     onToggleAutoSync = { enable ->
