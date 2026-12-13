@@ -28,6 +28,23 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 21:00] - Fix 6 Unit/Robolectric Test & Runtime Edge Cases
+- **AI Agent / Model**: Antigravity
+- **Objective**: Fix the 6 failing unit/Robolectric tests surfaced in CI run `49127247202` (out of 98 tests, with Debug APK already compiling cleanly).
+- **Files Modified / Created**:
+  - `app/src/main/java/com/zevbuild/zevblock/core/accessibility/BrowserUrlExtractor.kt` - Guarded `findAccessibilityNodeInfosByViewId()` calls against `IllegalStateException` on unsealed/detached `AccessibilityNodeInfo`s.
+  - `app/src/main/java/com/zevbuild/zevblock/core/updater/AppUpdateManager.kt` - Allowed valid non-negative download ID `0L` (`< 0L` instead of `<= 0L`) in `queryDownloadResult()` and broadcast validation.
+  - `app/src/main/java/com/zevbuild/zevblock/core/security/TamperLockManager.kt` - Removed `0L` placeholder in `setupNewPartnerSecret()`/`clearLockoutState()` so legacy lockout fallback runs cleanly; restored fail-closed `DEFAULT_COOLDOWN_MS` re-signing for all tampered cooldowns.
+  - `app/src/test/java/com/zevbuild/zevblock/SecurityAndAccessibilityFixesTest.kt`, `UiUxRedesignTest.kt`, `ZevBlockCoreTest.kt` - Updated download ID bounds & Robolectric looper idle, fail-closed cooldown assertion, `LogViewerScreen` `LazyColumn` scroll-to-index checks, and `ShadowUserManager.setUserUnlocked(true)` for boot test.
+- **Key Changes & Architecture Impact**:
+  - Eliminates `IllegalStateException` crash risk on unsealed `AccessibilityNodeInfo` view-ID lookups, supports download ID `0L`, restores fail-closed cooldown tampering behavior, and fixes Robolectric test assumptions.
+- **Security, Battery & Privacy Audit**:
+  - Strengthened cooldown tamper handling back to fail-closed (`DEFAULT_COOLDOWN_MS`) regardless of pairing state.
+- **Verification**:
+  - Diagnosed directly from CI run `49127247202` `--log-failed` output; re-releasing via `.\scripts\release.cmd` to verify all 98 tests pass and APK packages cleanly.
+- **Next Steps / Open Items**:
+  - Watch CI run for `v2026.12.13.5` and confirm APK release artifact.
+
 ### [2026-12-13 20:52] - Restore Missing VpnService Import in MainActivity
 - **AI Agent / Model**: Antigravity
 - **Objective**: Fix `:app:compileDebugKotlin` build failure on CI (`Unresolved reference 'VpnService'` in `MainActivity.kt:287`).

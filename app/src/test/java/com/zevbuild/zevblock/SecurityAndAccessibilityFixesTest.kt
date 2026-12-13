@@ -125,18 +125,20 @@ class SecurityAndAccessibilityFixesTest {
     }
 
     @Test
-    fun cooldown_unpairedCorruptedStateClearsInsteadOfDeadlocking() {
+    fun cooldown_corruptedStateFailsClosedAndCountsDown() {
         val lockManager = TamperLockManager(context)
         val prefs = context.getSharedPreferences("shieldguard_tamper_lock", Context.MODE_PRIVATE)
 
-        // Simulate corrupted active cooldown while NOT paired
+        // Simulate corrupted active cooldown while NOT paired — must still fail closed
         prefs.edit()
             .putBoolean("cooldown_active", true)
             .putString("cooldown_signature", "invalid_sig")
             .commit()
 
-        assertEquals(0L, lockManager.getRemainingCooldownMs())
-        assertFalse(lockManager.isCooldownActive())
+        val remaining = lockManager.getRemainingCooldownMs()
+        assertEquals(TamperLockManager.DEFAULT_COOLDOWN_MS, remaining)
+        assertTrue(lockManager.isCooldownActive())
+        lockManager.cancelCooldown()
     }
 
     @Test
@@ -442,7 +444,7 @@ class SecurityAndAccessibilityFixesTest {
         val firstId = AppUpdateManager.getActiveDownloadIdForTest()
         AppUpdateManager.downloadApk(context, release)
         val secondId = AppUpdateManager.getActiveDownloadIdForTest()
-        assertTrue(firstId > 0L && secondId > 0L && secondId != firstId)
+        assertTrue("Expected non-negative distinct IDs, got first=$firstId second=$secondId", firstId >= 0L && secondId >= 0L && secondId != firstId)
         assertTrue(AppUpdateManager.updateStatus.value is UpdateStatus.Downloading)
 
         // Spoofed/stale broadcast with prior download ID is ignored
@@ -450,6 +452,7 @@ class SecurityAndAccessibilityFixesTest {
             Intent(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
                 .putExtra(DownloadManager.EXTRA_DOWNLOAD_ID, firstId)
         )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertTrue(AppUpdateManager.updateStatus.value is UpdateStatus.Downloading)
 
         // Broadcast for active ID when DownloadManager status != STATUS_SUCCESSFUL fails closed (Error, not ReadyToInstall)
@@ -457,6 +460,7 @@ class SecurityAndAccessibilityFixesTest {
             Intent(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
                 .putExtra(DownloadManager.EXTRA_DOWNLOAD_ID, secondId)
         )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertTrue(AppUpdateManager.updateStatus.value is UpdateStatus.Error)
 
         // Missing APK file rejected by installApk

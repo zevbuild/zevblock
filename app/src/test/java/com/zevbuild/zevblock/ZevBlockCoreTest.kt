@@ -632,6 +632,8 @@ class ZevBlockCoreTest {
     @Test
     fun bootCompletedReceiver_respectsVpnExpectedActiveFlag() {
         val app = ApplicationProvider.getApplicationContext<Application>()
+        val userManager = app.getSystemService(Context.USER_SERVICE) as android.os.UserManager
+        Shadows.shadowOf(userManager).setUserUnlocked(true)
         val prefs = ZevBlockPreferences(app)
         val receiver = BootCompletedReceiver()
 

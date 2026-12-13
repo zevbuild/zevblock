@@ -150,7 +150,11 @@ class BrowserUrlExtractor {
 
         // 1. Fast ID lookup with guaranteed node recycling
         for (viewId in URL_BAR_VIEW_IDS) {
-            val matchingNodes = rootNode.findAccessibilityNodeInfosByViewId(viewId)
+            val matchingNodes = try {
+                rootNode.findAccessibilityNodeInfosByViewId(viewId)
+            } catch (_: IllegalStateException) {
+                null
+            }
             if (!matchingNodes.isNullOrEmpty()) {
                 var foundText: String? = null
                 for (node in matchingNodes) {
@@ -219,7 +223,11 @@ class BrowserUrlExtractor {
 
     private fun hasAnyViewId(rootNode: AccessibilityNodeInfo, viewIds: List<String>): Boolean {
         for (viewId in viewIds) {
-            val nodes = rootNode.findAccessibilityNodeInfosByViewId(viewId)
+            val nodes = try {
+                rootNode.findAccessibilityNodeInfosByViewId(viewId)
+            } catch (_: IllegalStateException) {
+                null
+            }
             if (!nodes.isNullOrEmpty()) {
                 for (node in nodes) {
                     safeRecycle(node)

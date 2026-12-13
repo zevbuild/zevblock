@@ -9,6 +9,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.5] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.5` (`versionCode 22`)
+- **Commit:** `e544033`
+- **Summary:** Fix 6 unit test and runtime edge cases
+
 ## [v2026.12.13.4] - 2026-12-13
 
 - **Type:** Release

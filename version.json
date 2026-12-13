@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.4",
+    "tag":  "v2026.12.13.5",
     "branch":  "main",
-    "commit":  "8e7fe34",
-    "releasedAt":  "2026-12-13T15:22:12Z",
-    "summary":  "Fix missing VpnService import in MainActivity",
-    "versionCode":  21,
-    "versionName":  "2026.12.13.4"
+    "commit":  "e544033",
+    "releasedAt":  "2026-12-13T15:29:45Z",
+    "summary":  "Fix 6 unit test and runtime edge cases",
+    "versionCode":  22,
+    "versionName":  "2026.12.13.5"
 }

@@ -129,34 +129,33 @@ class TamperLockManager(context: Context) {
 
         if (prefs.contains(KEY_LOCKOUT_REMAINING)) {
             var remaining = prefs.getLong(KEY_LOCKOUT_REMAINING, 0L)
-            if (remaining <= 0L) {
-                return 0L
-            }
-            remaining = remaining.coerceAtMost(MAX_LOCKOUT_DURATION_MS)
-            val lastElapsed = prefs.getLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
-            val lastWall = prefs.getLong(KEY_LOCKOUT_LAST_WALL, nowWall)
+            if (remaining > 0L) {
+                remaining = remaining.coerceAtMost(MAX_LOCKOUT_DURATION_MS)
+                val lastElapsed = prefs.getLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
+                val lastWall = prefs.getLong(KEY_LOCKOUT_LAST_WALL, nowWall)
 
-            if (nowElapsed < lastElapsed) {
-                val deltaWall = nowWall - lastWall
-                if (deltaWall in 1..MAX_SANE_WALL_CLOCK_JUMP_MS) {
-                    remaining = max(0L, remaining - deltaWall)
+                if (nowElapsed < lastElapsed) {
+                    val deltaWall = nowWall - lastWall
+                    if (deltaWall in 1..MAX_SANE_WALL_CLOCK_JUMP_MS) {
+                        remaining = max(0L, remaining - deltaWall)
+                    }
+                } else {
+                    val deltaElapsed = nowElapsed - lastElapsed
+                    remaining = max(0L, remaining - deltaElapsed)
                 }
-            } else {
-                val deltaElapsed = nowElapsed - lastElapsed
-                remaining = max(0L, remaining - deltaElapsed)
-            }
 
-            if (remaining <= 0L) {
-                clearLockoutState()
-                return 0L
-            }
+                if (remaining <= 0L) {
+                    clearLockoutState()
+                    return 0L
+                }
 
-            prefs.edit()
-                .putLong(KEY_LOCKOUT_REMAINING, remaining)
-                .putLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
-                .putLong(KEY_LOCKOUT_LAST_WALL, nowWall)
-                .apply()
-            return remaining
+                prefs.edit()
+                    .putLong(KEY_LOCKOUT_REMAINING, remaining)
+                    .putLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
+                    .putLong(KEY_LOCKOUT_LAST_WALL, nowWall)
+                    .apply()
+                return remaining
+            }
         }
 
         // Legacy fallback for pre-migration lockout state
@@ -189,11 +188,11 @@ class TamperLockManager(context: Context) {
 
     private fun clearLockoutState() {
         prefs.edit()
-            .putLong(KEY_LOCKOUT_REMAINING, 0L)
-            .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
-            .putLong(KEY_LOCKOUT_LAST_WALL, 0L)
-            .putLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
-            .putLong(KEY_LOCKOUT_UNTIL_WALL, 0L)
+            .remove(KEY_LOCKOUT_REMAINING)
+            .remove(KEY_LOCKOUT_LAST_ELAPSED)
+            .remove(KEY_LOCKOUT_LAST_WALL)
+            .remove(KEY_LOCKOUT_UNTIL_ELAPSED)
+            .remove(KEY_LOCKOUT_UNTIL_WALL)
             .apply()
     }
 
@@ -240,11 +239,11 @@ class TamperLockManager(context: Context) {
             .putBoolean(KEY_PAIRING_CONFIRMED, false)
             .remove(KEY_LAST_ACCEPTED_STEP)
             .putInt(KEY_FAILED_ATTEMPTS, 0)
-            .putLong(KEY_LOCKOUT_REMAINING, 0L)
-            .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
-            .putLong(KEY_LOCKOUT_LAST_WALL, 0L)
-            .putLong(KEY_LOCKOUT_UNTIL_ELAPSED, 0L)
-            .putLong(KEY_LOCKOUT_UNTIL_WALL, 0L)
+            .remove(KEY_LOCKOUT_REMAINING)
+            .remove(KEY_LOCKOUT_LAST_ELAPSED)
+            .remove(KEY_LOCKOUT_LAST_WALL)
+            .remove(KEY_LOCKOUT_UNTIL_ELAPSED)
+            .remove(KEY_LOCKOUT_UNTIL_WALL)
             .commit()
         Log.i(TAG, "Generated and stored new accountability partner TOTP secret (Keystore-encrypted)")
         AppLogger.i(LogCategory.SECURITY, TAG, "Generated new Keystore-encrypted partner secret")
@@ -431,14 +430,8 @@ class TamperLockManager(context: Context) {
     fun getRemainingCooldownMs(): Long {
         if (!isCooldownActive()) return 0L
 
-        // Validate integrity signature & state bounds
+        // Validate integrity signature & state bounds — always fail closed on tamper/corruption
         if (!verifyCooldownSignature()) {
-            if (!isPartnerConfigured()) {
-                Log.w(TAG, "Corrupted cooldown state cleared because no partner is configured.")
-                AppLogger.w(LogCategory.SECURITY, TAG, "Cleared corrupted cooldown state (unpaired)")
-                cancelCooldown()
-                return 0L
-            }
             Log.e(TAG, "Cooldown integrity check failed! Resetting to signed safety cooldown.")
             AppLogger.e(LogCategory.SECURITY, TAG, "Cooldown integrity check failed; resetting to signed safety cooldown")
             startCooldown(DEFAULT_COOLDOWN_MS)

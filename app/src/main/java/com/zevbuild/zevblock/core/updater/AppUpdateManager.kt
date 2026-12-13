@@ -232,7 +232,7 @@ object AppUpdateManager {
      * Queries DownloadManager for the verified status of [downloadId].
      */
     fun queryDownloadResult(downloadManager: DownloadManager, downloadId: Long): Pair<Int, Int> {
-        if (downloadId <= 0L) return Pair(-1, -1)
+        if (downloadId < 0L) return Pair(-1, -1)
         val query = DownloadManager.Query().setFilterById(downloadId)
         return parseDownloadStatus(downloadManager.query(query))
     }
@@ -329,7 +329,7 @@ object AppUpdateManager {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(recvContext: Context, intent: Intent) {
                 val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
-                if (id <= 0L || id != activeDownloadId) return
+                if (id < 0L || id != activeDownloadId) return
 
                 try {
                     val (status, reason) = queryDownloadResult(downloadManager, id)

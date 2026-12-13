@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.test.core.app.ApplicationProvider
 import com.zevbuild.zevblock.accessibility.ShieldAccessibilityService
 import com.zevbuild.zevblock.core.admin.DeviceOwnerStatus
@@ -433,7 +434,9 @@ class UiUxRedesignTest {
             }
         }
 
+        composeRule.onNodeWithTag("log_viewer_list").performScrollToIndex(0)
         composeRule.onNodeWithText("Tunnel started cleanly").assertIsDisplayed()
+        composeRule.onNodeWithTag("log_viewer_list").performScrollToIndex(1)
         composeRule.onNodeWithText("Upstream timeout occurred").assertIsDisplayed()
 
         composeRule.onNodeWithText("Error").performClick()
