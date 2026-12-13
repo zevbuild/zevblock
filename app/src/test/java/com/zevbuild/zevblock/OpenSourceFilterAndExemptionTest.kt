@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.zevbuild.zevblock.accessibility.ShieldAccessibilityService
 import com.zevbuild.zevblock.core.accessibility.BrowserUrlExtractor
+import com.zevbuild.zevblock.core.accessibility.NsfwContentDetector
 import com.zevbuild.zevblock.core.accessibility.SettingsTamperGuard
 import com.zevbuild.zevblock.core.accessibility.TrustedAppExemptions
 import com.zevbuild.zevblock.core.admin.DeviceOwnerStatus
@@ -419,7 +420,7 @@ class OpenSourceFilterAndExemptionTest {
     fun customRulesScreen_segment2DisplaysOpenSourceFeedsAndSyncNowUpdatesCounts() {
         val lockManager = TamperLockManager(context)
         val matcher = DnsBlockerVpnService.blocklistMatcher
-        val ruleManager = CustomShieldRuleManager(context, lockManager, matcher)
+        val ruleManager = CustomShieldRuleManager(context, lockManager, matcher, NsfwContentDetector.shared)
 
         OpenSourceFilterManager.clockProvider = { 2_000_000L }
         OpenSourceFilterManager.httpFetchOverride = { url, _, _ ->
@@ -464,7 +465,7 @@ class OpenSourceFilterAndExemptionTest {
     @Test
     fun customRulesScreen_disablingPresetOrAutoSyncInvokesPartnerGate() {
         val lockManager = TamperLockManager(context)
-        val ruleManager = CustomShieldRuleManager(context, lockManager, DnsBlockerVpnService.blocklistMatcher)
+        val ruleManager = CustomShieldRuleManager(context, lockManager, DnsBlockerVpnService.blocklistMatcher, NsfwContentDetector.shared)
 
         var gateCalls = 0
         var pendingAuthorizedCallback: (() -> Unit)? = null
