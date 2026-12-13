@@ -28,6 +28,15 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 22:35] - Option A XXX Guard, Multi-Lang Lexicon, Encrypted DoH, OTA Integrity & CI Checksums
+- **AI Agent / Model**: Antigravity (Swarm: `a11y-lexicon-dev`, `doh-vpn-dev`, `updater-ui-dev`, `ci-modernize`, `verifier`)
+- **Objective**: Eliminate `"XXX"` false positives across all apps (Option A), expand multi-language NSFW lexicon, encrypt upstream DNS via DoH, verify OTA SHA-256/signing certificates, offload preset reload to `Dispatchers.IO`, add 7-day category totals on Dashboard, and modernize CI with `.sha256` assets.
+- **Files Modified / Created**:
+  - `app/src/main/java/com/zevbuild/zevblock/core/accessibility/NsfwContentDetector.kt`, `app/src/test/java/com/zevbuild/zevblock/NsfwDetectorAndLexiconTest.kt` *(new)* - Context-aware accounting/masked `XXX` guard in plain text while preserving URL/search/`.xxx`/`/xxx/` and explicit-phrase blocks; expanded regional-language lexicon with Unicode word boundaries.
+  - `app/build.gradle.kts`, `app/src/main/java/com/zevbuild/zevblock/core/dns/DohUpstreamClient.kt` *(new)*, `ZevBlockPreferences.kt`, `DnsBlockerVpnService.kt`, `app/src/test/java/com/zevbuild/zevblock/DohUpstreamAndVpnTest.kt` *(new)* - Enabled `libs.okhttp`, implemented RFC 8484 DoH upstream resolver with pinned family-safe bootstrap IPs (`1.1.1.3`/`1.0.0.3`, `185.228.168.10`/`185.228.169.11`), fail-closed UDP 53 fallback, and `dohEnabled` preference sync.
+  - `app/src/main/java/com/zevbuild/zevblock/core/updater/AppUpdateManager.kt`, `ProtectionStatsManager.kt`, `CustomRulesScreen.kt`, `SettingsScreen.kt`, `DashboardScreen.kt`, `app/src/test/java/com/zevbuild/zevblock/StatsAndUpdaterEnhancementTest.kt` *(new)* - Added OTA SHA-256 + signing-certificate verification, `Dispatchers.IO` preset toggling, Settings DoH switch, and 7-day category summary UI.
+  - `.github/workflows/build.yml` - Upgraded to `actions/setup-java@v5` and generated/published `.sha256` checksum assets alongside release APKs.
+
 ### [2026-12-13 22:22] - Dispatch Filter Sync Callback & Toast on Main Thread
 - **Problem:** In `CustomRulesScreen.kt`, `onSyncNow` called `onRulesChanged()` and `Toast.makeText(...).show()` on the resumed Compose test coroutine dispatcher after `withContext(Dispatchers.IO)`, causing `Preconditions.checkNotNull` NPE under Robolectric (`Can't toast on a thread that has not called Looper.prepare()`).
 - **Change:** Wrapped `onRulesChanged()` and `Toast.makeText(...).show()` inside `withContext(Dispatchers.Main)` in `app/src/main/java/com/zevbuild/zevblock/ui/screens/CustomRulesScreen.kt`.

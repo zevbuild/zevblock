@@ -42,5 +42,6 @@ This document reflects the current operational state, implemented features, veri
 ## 📋 Active Tasks & Backlog for Incoming AI Agents
 
 - [x] **Dynamic Blocklist Syncing**: Implemented cached daily Wi-Fi open-source adult filter syncing (`OpenSourceFilterManager`, `FilterSyncJobService`) for HaGeZi NSFW, StevenBlack Porn, and OISD NSFW without APK upgrades.
-- [ ] **Enhanced Telemetry Visualization**: Provide deeper historical statistics on daily blocked domains inside `ProtectionStatsManager` and Compose UI.
-- [ ] **Multi-Language Accessibility Lexicon**: Expand language coverage for on-screen NSFW classifiers to additional regional languages.
+- [x] **Enhanced Telemetry Visualization**: Added 7-day per-category breakdown (`ProtectionStatsManager.get7DaySummary()` + Dashboard breakdown row) alongside `WeeklyProtectionBarChart`.
+- [x] **Multi-Language Accessibility Lexicon**: Expanded `NsfwContentDetector` keyword lexicon with Unicode word boundaries across Hindi/Hinglish, Devanagari, Arabic, Indonesian/Malay, Turkish, Russian, and Italian, plus Option A accounting `XXX` exclusion.
+- [x] **Encrypted DoH Upstream**: Added RFC 8484 DNS-over-HTTPS upstream resolution (`DohUpstreamClient`) with pinned family-safe bootstrap IPs and UDP 53 fallback.

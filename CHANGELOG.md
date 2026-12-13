@@ -16,6 +16,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.12] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.12` (`versionCode 29`)
+- **Commit:** `a42c6d9`
+- **Summary:** Add Option A XXX guard, multi-lang lexicon, DoH DNS, OTA integrity & CI checksums
+
 ## [v2026.12.13.11] - 2026-12-13
 
 - **Type:** Release
