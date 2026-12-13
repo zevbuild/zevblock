@@ -81,6 +81,7 @@ import com.zevbuild.zevblock.core.admin.DeviceAdminManager
 import com.zevbuild.zevblock.core.diagnostics.AppLogger
 import com.zevbuild.zevblock.core.diagnostics.CrashGuardManager
 import com.zevbuild.zevblock.core.diagnostics.LogCategory
+import com.zevbuild.zevblock.core.dns.OpenSourceFilterManager
 import com.zevbuild.zevblock.core.prefs.ZevBlockPreferences
 import com.zevbuild.zevblock.core.rules.CustomShieldRuleManager
 import com.zevbuild.zevblock.core.security.TamperLockManager
@@ -164,6 +165,7 @@ fun ShieldGuardApp(
         mutableStateOf<Triple<String, String, () -> Unit>?>(null)
     }
     var partnerGatePurpose by remember { mutableStateOf<String?>(null) }
+    var partnerGateCooldownMs by remember { mutableLongStateOf(TamperLockManager.COOLDOWN_1_HOUR_MS) }
 
     var status by remember { mutableStateOf(deviceAdminManager.getStatus()) }
     var isBatteryExempt by remember { mutableStateOf(checkBatteryOptimizationExempt(context)) }
@@ -249,6 +251,7 @@ fun ShieldGuardApp(
         ShieldAccessibilityService.statsManager = statsManager
         ShieldAccessibilityService.customRuleManager = customRuleManager
         prefs.applyToServices()
+        OpenSourceFilterManager.init(context)
         CrashGuardManager.recordStartupComplete(launchStartRealtime)
 
         withContext(Dispatchers.Default) {
@@ -258,6 +261,22 @@ fun ShieldGuardApp(
                 customRuleManager.refreshPendingRemovals()
             }.onFailure { t ->
                 CrashGuardManager.recordHandledException("MainActivity.warmup", t, autoRecovered = true)
+            }
+        }
+        withContext(Dispatchers.IO) {
+            runCatching {
+                OpenSourceFilterManager.loadCachedFeedsIntoMatcher(context)
+            }.onFailure { t ->
+                CrashGuardManager.recordHandledException("MainActivity.filterCacheWarmup", t, autoRecovered = true)
+            }
+        }
+        ruleCount = DnsBlockerVpnService.blocklistMatcher.getRuleCount()
+
+        withContext(Dispatchers.IO) {
+            runCatching {
+                OpenSourceFilterManager.syncIfDue(context)
+            }.onFailure { t ->
+                CrashGuardManager.recordHandledException("MainActivity.filterSyncWarmup", t, autoRecovered = true)
             }
         }
         ruleCount = DnsBlockerVpnService.blocklistMatcher.getRuleCount()
@@ -309,6 +328,7 @@ fun ShieldGuardApp(
         if (isVpnRunning) {
             if (hasPartnerConfigured) {
                 partnerGatePurpose = TamperLockManager.COOLDOWN_PURPOSE_PAUSE_VPN
+                partnerGateCooldownMs = TamperLockManager.COOLDOWN_1_HOUR_MS
                 partnerGateRequest = Triple(
                     "Pause DNS Sinkhole",
                     "Partner verification is required before pausing network DNS filtering.",
@@ -398,15 +418,17 @@ fun ShieldGuardApp(
             description = description,
             tamperLockManager = tamperLockManager,
             cooldownPurpose = partnerGatePurpose,
-            cooldownDurationMs = TamperLockManager.COOLDOWN_1_HOUR_MS,
+            cooldownDurationMs = partnerGateCooldownMs,
             onDismiss = {
                 partnerGateRequest = null
                 partnerGatePurpose = null
+                partnerGateCooldownMs = TamperLockManager.COOLDOWN_1_HOUR_MS
             },
             onAuthorized = {
                 onAuthorized()
                 partnerGateRequest = null
                 partnerGatePurpose = null
+                partnerGateCooldownMs = TamperLockManager.COOLDOWN_1_HOUR_MS
                 refreshAll()
             },
             onCooldownStarted = {
@@ -651,6 +673,7 @@ fun ShieldGuardApp(
                         onReleaseLockdown = {
                             if (hasPartnerConfigured) {
                                 partnerGatePurpose = TamperLockManager.COOLDOWN_PURPOSE_RELEASE_LOCKDOWN
+                                partnerGateCooldownMs = TamperLockManager.COOLDOWN_1_HOUR_MS
                                 partnerGateRequest = Triple(
                                     "Release Hardware Lockdown",
                                     "Partner verification is required to lift Device Owner restrictions.",
@@ -689,6 +712,15 @@ fun ShieldGuardApp(
                         onNavigateToPartnerSetup = { selectedTab = 2 },
                         onRulesChanged = {
                             ruleCount = DnsBlockerVpnService.blocklistMatcher.getRuleCount()
+                        },
+                        onRequestPartnerGate = { title, description, onAuthorized ->
+                            if (hasPartnerConfigured) {
+                                partnerGatePurpose = TamperLockManager.COOLDOWN_PURPOSE_UNLOCK
+                                partnerGateCooldownMs = TamperLockManager.COOLDOWN_24_HOURS_MS
+                                partnerGateRequest = Triple(title, description, onAuthorized)
+                            } else {
+                                onAuthorized()
+                            }
                         }
                     )
 

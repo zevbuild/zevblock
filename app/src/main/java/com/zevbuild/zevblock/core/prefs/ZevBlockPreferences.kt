@@ -45,6 +45,10 @@ class ZevBlockPreferences(context: Context) {
     private val _settingsGuardEnabled = MutableStateFlow(prefs.getBoolean(KEY_SETTINGS_GUARD, true))
     val settingsGuardEnabled: StateFlow<Boolean> = _settingsGuardEnabled.asStateFlow()
 
+    private val _exemptAccountingAppsEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_EXEMPT_ACCOUNTING_APPS, true))
+    val exemptAccountingAppsEnabled: StateFlow<Boolean> = _exemptAccountingAppsEnabled.asStateFlow()
+
     private val _safeSearchEnabled = MutableStateFlow(prefs.getBoolean(KEY_SAFESEARCH_ENABLED, true))
     val safeSearchEnabled: StateFlow<Boolean> = _safeSearchEnabled.asStateFlow()
 
@@ -123,6 +127,13 @@ class ZevBlockPreferences(context: Context) {
         AppLogger.i(LogCategory.SECURITY, TAG, "Settings tamper guard toggled: enabled=$enabled")
     }
 
+    fun setExemptAccountingAppsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EXEMPT_ACCOUNTING_APPS, enabled).apply()
+        _exemptAccountingAppsEnabled.value = enabled
+        ShieldAccessibilityService.isAccountingAppExemptionEnabled = enabled
+        AppLogger.i(LogCategory.ACCESSIBILITY, TAG, "Accounting/finance screen-text exemption toggled: enabled=$enabled")
+    }
+
     fun setSafeSearchEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SAFESEARCH_ENABLED, enabled).apply()
         _safeSearchEnabled.value = enabled
@@ -163,6 +174,7 @@ class ZevBlockPreferences(context: Context) {
         ShieldAccessibilityService.isNsfwFilterEnabled = _nsfwFilterEnabled.value
         ShieldAccessibilityService.isChatWarningEnabled = _chatWarningEnabled.value
         ShieldAccessibilityService.isSettingsGuardEnabled = _settingsGuardEnabled.value
+        ShieldAccessibilityService.isAccountingAppExemptionEnabled = _exemptAccountingAppsEnabled.value
         DnsBlockerVpnService.safeSearchManager.isEnabled = _safeSearchEnabled.value
     }
 
@@ -185,6 +197,7 @@ class ZevBlockPreferences(context: Context) {
         private const val KEY_NSFW_FILTER = "nsfw_filter_enabled"
         private const val KEY_CHAT_WARNING = "chat_warning_enabled"
         private const val KEY_SETTINGS_GUARD = "settings_guard_enabled"
+        private const val KEY_EXEMPT_ACCOUNTING_APPS = "exempt_accounting_apps_enabled"
         private const val KEY_SAFESEARCH_ENABLED = "safesearch_enabled"
         private const val KEY_AUTO_UPDATE_DOWNLOAD = "auto_update_download_enabled"
         private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_tag"

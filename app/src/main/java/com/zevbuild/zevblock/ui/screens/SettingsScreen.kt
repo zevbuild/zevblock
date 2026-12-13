@@ -126,6 +126,7 @@ fun SettingsScreen(
     val nsfwOn by prefs.nsfwFilterEnabled.collectAsState()
     val chatWarnOn by prefs.chatWarningEnabled.collectAsState()
     val settingsGuardOn by prefs.settingsGuardEnabled.collectAsState()
+    val exemptAccountingOn by prefs.exemptAccountingAppsEnabled.collectAsState()
     val safeSearchOn by prefs.safeSearchEnabled.collectAsState()
     val autoUpdateDownloadOn by prefs.autoUpdateDownloadEnabled.collectAsState()
     val activeUpstream by DnsBlockerVpnService.activeUpstreamLabel.collectAsState()
@@ -401,6 +402,19 @@ fun SettingsScreen(
                                 !enable
                             ) { prefs.setSafeSearchEnabled(enable) }
                         }
+                    )
+                    HorizontalDivider(color = colors.border)
+                    GuardSwitchRow(
+                        title = "Accounting & Banking Screen Exemption",
+                        subtitle = "Skip screen-text NSFW scan in fixed spreadsheets, accounting & UPI apps",
+                        checked = exemptAccountingOn,
+                        onCheckedChange = { enable ->
+                            runGuardedChange(
+                                "Enabling accounting & banking screen-text exemption requires Partner authorization.",
+                                enable
+                            ) { prefs.setExemptAccountingAppsEnabled(enable) }
+                        },
+                        modifier = Modifier.testTag("settings_accounting_exemption_switch")
                     )
                     HorizontalDivider(color = colors.border)
 
