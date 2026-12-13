@@ -11,6 +11,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.13.7] - 2026-12-13
+
+- **Type:** Release
+- **Version:** `2026.12.13.7` (`versionCode 24`)
+- **Commit:** `c28339e`
+- **Summary:** Add persistent CI signing and in-app auto-updater
+
 ## [v2026.12.13.6] - 2026-12-13
 
 - **Type:** Release

@@ -28,6 +28,17 @@
 
 ## 🕒 Change History
 
+### [2026-12-13 21:35] - Add Persistent CI Signing & In-App Auto-Update Flow
+- **AI Agent / Model**: Antigravity (Swarm: `ci-signing`, `updater-dev`, `verifier`)
+- **Objective**: Enable seamless in-place APK upgrades across CI releases, automatically re-check/download updates on foreground resume, and allow self-updates under Device Owner lockdown.
+- **Files Modified / Created**:
+  - `.github/workflows/build.yml` - Decode persistent `DEBUG_KEYSTORE_BASE64` GitHub Actions secret (`debug.keystore`), verify with `keytool -list -v`, and fail loudly on `refs/tags/v*` if no persistent keystore is present.
+  - `app/src/main/java/com/zevbuild/zevblock/core/prefs/ZevBlockPreferences.kt` - Added `autoUpdateDownloadEnabled` (default `true`), `dismissedUpdateTag`, and `lastUpdateCheckMs` persistence.
+  - `app/src/main/java/com/zevbuild/zevblock/core/updater/AppUpdateManager.kt` - Added 30-minute cooldown-throttled `checkForUpdateIfNeeded()`, auto-download with existing APK reuse, dismissed-tag suppression (auto-cleared on newer tag), and Device Owner `PackageInstaller.Session` self-update path with `ACTION_VIEW` fallback.
+  - `app/src/main/java/com/zevbuild/zevblock/ui/screens/DashboardScreen.kt` - Trigger `checkForUpdateIfNeeded()` on `ON_RESUME`, added retryable `app_update_error_card`, and persisted dismissed tags.
+  - `app/src/main/java/com/zevbuild/zevblock/ui/screens/SettingsScreen.kt` - Added `Auto-Download Updates` switch (`settings_auto_update_download_switch`) under App Version & Updates.
+  - `app/src/test/java/com/zevbuild/zevblock/AppUpdateManagerTest.kt` - Added Robolectric/JUnit suite for update throttling, auto-download, APK reuse, dismissed tags, Device Owner `PackageInstaller`, and Dashboard/Settings updater UI.
+
 ### [2026-12-13 21:08] - Configure ShadowVpnService in BootCompletedReceiver Unit Test
 - **Problem:** `ZevBlockCoreTest.bootCompletedReceiver_respectsVpnExpectedActiveFlag` failed because Robolectric's `ShadowVpnService.prepare()` returns a non-null confirmation `Intent` by default unless explicitly configured with `ShadowVpnService.setPrepareResult(null)`.
 - **Change:** Updated `bootCompletedReceiver_respectsVpnExpectedActiveFlag` in `app/src/test/java/com/zevbuild/zevblock/ZevBlockCoreTest.kt` to test paused (`expectedActive=false`), unconsented (`prepare != null`), and consented (`ShadowVpnService.setPrepareResult(null)`) boot cases cleanly.

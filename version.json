@@ -1,9 +1,9 @@
 {
-    "tag":  "v2026.12.13.6",
+    "tag":  "v2026.12.13.7",
     "branch":  "main",
-    "commit":  "78c3610",
-    "releasedAt":  "2026-12-13T15:35:57Z",
-    "summary":  "Configure ShadowVpnService in BootCompletedReceiver unit test",
-    "versionCode":  23,
-    "versionName":  "2026.12.13.6"
+    "commit":  "c28339e",
+    "releasedAt":  "2026-12-13T16:04:00Z",
+    "summary":  "Add persistent CI signing and in-app auto-updater",
+    "versionCode":  24,
+    "versionName":  "2026.12.13.7"
 }
