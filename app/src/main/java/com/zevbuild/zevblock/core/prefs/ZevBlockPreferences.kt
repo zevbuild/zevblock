@@ -48,6 +48,9 @@ class ZevBlockPreferences(context: Context) {
     private val _safeSearchEnabled = MutableStateFlow(prefs.getBoolean(KEY_SAFESEARCH_ENABLED, true))
     val safeSearchEnabled: StateFlow<Boolean> = _safeSearchEnabled.asStateFlow()
 
+    private val _autoUpdateDownloadEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE_DOWNLOAD, true))
+    val autoUpdateDownloadEnabled: StateFlow<Boolean> = _autoUpdateDownloadEnabled.asStateFlow()
+
     init {
         AppLogger.init(appContext)
         applyToServices()
@@ -127,6 +130,34 @@ class ZevBlockPreferences(context: Context) {
         AppLogger.i(LogCategory.SECURITY, TAG, "SafeSearch VIP toggled: enabled=$enabled")
     }
 
+    fun setAutoUpdateDownloadEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_UPDATE_DOWNLOAD, enabled).apply()
+        _autoUpdateDownloadEnabled.value = enabled
+        AppLogger.i(LogCategory.UPDATER, TAG, "Auto-download updates toggled: enabled=$enabled")
+    }
+
+    fun isAutoUpdateDownloadEnabled(): Boolean =
+        prefs.getBoolean(KEY_AUTO_UPDATE_DOWNLOAD, true)
+
+    fun getDismissedUpdateTag(): String? =
+        prefs.getString(KEY_DISMISSED_UPDATE_TAG, null)?.takeIf { it.isNotBlank() }
+
+    fun setDismissedUpdateTag(tag: String?) {
+        prefs.edit().apply {
+            if (tag.isNullOrBlank()) {
+                remove(KEY_DISMISSED_UPDATE_TAG)
+            } else {
+                putString(KEY_DISMISSED_UPDATE_TAG, tag)
+            }
+        }.apply()
+    }
+
+    fun getLastUpdateCheckMs(): Long = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+
+    fun setLastUpdateCheckMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, timestampMs).apply()
+    }
+
     fun applyToServices() {
         ShieldAccessibilityService.isIncognitoBlockEnabled = _incognitoBlockEnabled.value
         ShieldAccessibilityService.isNsfwFilterEnabled = _nsfwFilterEnabled.value
@@ -155,6 +186,9 @@ class ZevBlockPreferences(context: Context) {
         private const val KEY_CHAT_WARNING = "chat_warning_enabled"
         private const val KEY_SETTINGS_GUARD = "settings_guard_enabled"
         private const val KEY_SAFESEARCH_ENABLED = "safesearch_enabled"
+        private const val KEY_AUTO_UPDATE_DOWNLOAD = "auto_update_download_enabled"
+        private const val KEY_DISMISSED_UPDATE_TAG = "dismissed_update_tag"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
 
         fun applyFromStorage(context: Context) {
             ZevBlockPreferences(context).applyToServices()
@@ -168,6 +202,42 @@ class ZevBlockPreferences(context: Context) {
         fun isVpnExpectedActive(context: Context): Boolean {
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             return prefs.getBoolean(KEY_VPN_EXPECTED_ACTIVE, false)
+        }
+
+        fun isAutoUpdateDownloadEnabled(context: Context): Boolean {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean(KEY_AUTO_UPDATE_DOWNLOAD, true)
+        }
+
+        fun setAutoUpdateDownloadEnabled(context: Context, enabled: Boolean) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putBoolean(KEY_AUTO_UPDATE_DOWNLOAD, enabled).apply()
+        }
+
+        fun getDismissedUpdateTag(context: Context): String? {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getString(KEY_DISMISSED_UPDATE_TAG, null)?.takeIf { it.isNotBlank() }
+        }
+
+        fun setDismissedUpdateTag(context: Context, tag: String?) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().apply {
+                if (tag.isNullOrBlank()) {
+                    remove(KEY_DISMISSED_UPDATE_TAG)
+                } else {
+                    putString(KEY_DISMISSED_UPDATE_TAG, tag)
+                }
+            }.apply()
+        }
+
+        fun getLastUpdateCheckMs(context: Context): Long {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+        }
+
+        fun setLastUpdateCheckMs(context: Context, timestampMs: Long) {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, timestampMs).apply()
         }
     }
 }

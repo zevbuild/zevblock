@@ -39,12 +39,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +62,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.zevbuild.zevblock.R
 import com.zevbuild.zevblock.accessibility.AccessibilityLogEntry
 import com.zevbuild.zevblock.core.admin.DeviceOwnerStatus
@@ -77,6 +81,7 @@ import com.zevbuild.zevblock.ui.components.formatDurationClock
 import com.zevbuild.zevblock.ui.theme.ZevTheme
 import com.zevbuild.zevblock.vpn.DnsBlockerVpnService
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * Shield Overview Screen ("Home"):
@@ -110,7 +115,9 @@ fun DashboardScreen(
     onDismissRecovery: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val colors = ZevTheme.colors
+    val scope = rememberCoroutineScope()
     val updateStatus by AppUpdateManager.updateStatus.collectAsState()
 
     val past7Days by (statsManager?.past7Days ?: remember { MutableStateFlow(emptyList<DayStat>()) }).collectAsState()
@@ -121,8 +128,16 @@ fun DashboardScreen(
     val latencyMs by DnsBlockerVpnService.lastUpstreamLatencyMs.collectAsState()
     val activeUpstream by DnsBlockerVpnService.activeUpstreamLabel.collectAsState()
 
-    LaunchedEffect(Unit) {
-        AppUpdateManager.checkForUpdateOncePerSession(context)
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    AppUpdateManager.checkForUpdateIfNeeded(context)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val isCoreActive = isVpnRunning && isAccessibilityActive
@@ -344,7 +359,7 @@ fun DashboardScreen(
                             ) {
                                 Text("Download & Install", color = colors.greenBtnFg, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
-                            OutlinedButton(onClick = { AppUpdateManager.dismissUpdate() }, shape = RoundedCornerShape(10.dp)) {
+                            OutlinedButton(onClick = { AppUpdateManager.dismissUpdate(context) }, shape = RoundedCornerShape(10.dp)) {
                                 Text("Later", color = colors.textMuted, fontSize = 12.sp)
                             }
                         }
@@ -401,8 +416,80 @@ fun DashboardScreen(
                             ) {
                                 Text("Install Now", color = colors.greenBtnFg, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
-                            OutlinedButton(onClick = { AppUpdateManager.dismissUpdate() }, shape = RoundedCornerShape(10.dp)) {
+                            OutlinedButton(onClick = { AppUpdateManager.dismissUpdate(context) }, shape = RoundedCornerShape(10.dp)) {
                                 Text("Later", color = colors.textMuted, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        } else if (updateStatus is UpdateStatus.Error) {
+            item(key = "update_error_card") {
+                val errorStatus = updateStatus as UpdateStatus.Error
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("app_update_error_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.surface),
+                    border = BorderStroke(1.dp, colors.red.copy(alpha = 0.6f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = "Update Error",
+                                tint = colors.red,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Update Error",
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary,
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = errorStatus.message,
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        AppUpdateManager.checkForUpdateIfNeeded(context, force = true)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.teal),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("app_update_retry_button")
+                            ) {
+                                Text("Retry", color = colors.tealBtnFg, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { AppUpdateManager.dismissUpdate(context) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.border)
+                            ) {
+                                Text("Dismiss", color = colors.textSecondary, fontSize = 12.sp)
                             }
                         }
                     }
