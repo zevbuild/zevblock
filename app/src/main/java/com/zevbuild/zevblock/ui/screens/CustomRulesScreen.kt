@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
@@ -35,12 +37,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,17 +57,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.zevbuild.zevblock.core.dns.AdultFilterPreset
+import com.zevbuild.zevblock.core.dns.FilterSyncState
+import com.zevbuild.zevblock.core.dns.OpenSourceFilterManager
 import com.zevbuild.zevblock.core.rules.CustomShieldRuleManager
 import com.zevbuild.zevblock.core.rules.PendingRemovalItem
 import com.zevbuild.zevblock.core.rules.RuleOperationResult
@@ -75,6 +86,10 @@ import com.zevbuild.zevblock.ui.theme.ZevTheme
 import com.zevbuild.zevblock.vpn.DnsBlockerVpnService
 import com.zevbuild.zevblock.vpn.DomainCategory
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * CustomRulesScreen ("Rules"):
@@ -87,15 +102,22 @@ fun CustomRulesScreen(
     tamperLockManager: TamperLockManager,
     hasPartnerConfigured: Boolean,
     onNavigateToPartnerSetup: () -> Unit,
-    onRulesChanged: () -> Unit = {}
+    onRulesChanged: () -> Unit = {},
+    onRequestPartnerGate: (title: String, description: String, onAuthorized: () -> Unit) -> Unit = { _, _, onAuthorized -> onAuthorized() }
 ) {
     val context = LocalContext.current
     val colors = ZevTheme.colors
+    val scope = rememberCoroutineScope()
 
     var selectedSegment by remember { mutableIntStateOf(0) } // 0: Domains, 1: Keywords, 2: Baseline & Lookup
     val customDomains by ruleManager.customDomains.collectAsState()
     val customKeywords by ruleManager.customKeywords.collectAsState()
     val pendingRemovals by ruleManager.pendingRemovals.collectAsState()
+    val filterSyncState by OpenSourceFilterManager.syncState.collectAsState()
+
+    LaunchedEffect(Unit) {
+        OpenSourceFilterManager.init(context)
+    }
 
     var domainInput by remember { mutableStateOf("") }
     var keywordInput by remember { mutableStateOf("") }
@@ -160,7 +182,8 @@ fun CustomRulesScreen(
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp)),
+                            .clip(RoundedCornerShape(10.dp))
+                            .testTag("rules_segment_$idx"),
                         onClick = { selectedSegment = idx },
                         shape = RoundedCornerShape(10.dp),
                         color = if (selected) colors.teal else colors.surface,
@@ -380,7 +403,7 @@ fun CustomRulesScreen(
         } else {
             // Segment 2: Rule Category Lookup ("Why Was X Blocked?") + Read-Only Baseline Summary
             item(key = "rule_lookup_card") {
-                val lookup = remember(lookupInput, customDomains) {
+                val lookup = remember(lookupInput, customDomains, filterSyncState.totalSyncedDomains) {
                     DnsBlockerVpnService.inspectDomainLookup(lookupInput)
                 }
                 val catColor = when (lookup.category) {
@@ -481,6 +504,53 @@ fun CustomRulesScreen(
                         Text("• Screen & Chat Classifier: Explicit terms, adult TLDs (.xxx, .adult), and search parameters checked in RAM.", fontSize = 12.sp, color = colors.textSecondary)
                     }
                 }
+            }
+
+            item(key = "open_source_feeds_card") {
+                OpenSourceAdultFilterFeedsCard(
+                    syncState = filterSyncState,
+                    onSyncNow = {
+                        scope.launch {
+                            val ok = OpenSourceFilterManager.syncNow(context, bypassWifiCheck = true)
+                            onRulesChanged()
+                            Toast.makeText(
+                                context,
+                                if (ok) "Open-source adult filter feeds synced." else "Filter sync could not complete.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onToggleAutoSync = { enable ->
+                        if (!enable) {
+                            onRequestPartnerGate(
+                                "Disable Filter Auto-Sync",
+                                "Disabling automatic open-source adult filter updates requires Partner TOTP or a 24-hour cooldown."
+                            ) {
+                                OpenSourceFilterManager.setAutoSyncEnabled(context, false)
+                            }
+                        } else {
+                            OpenSourceFilterManager.setAutoSyncEnabled(context, true)
+                        }
+                    },
+                    onToggleWifiOnly = { wifiOnly ->
+                        OpenSourceFilterManager.setWifiOnly(context, wifiOnly)
+                    },
+                    onTogglePreset = { preset, enable ->
+                        val currentlyEnabled = filterSyncState.enabledPresetIds.contains(preset.id)
+                        if (!enable && currentlyEnabled) {
+                            onRequestPartnerGate(
+                                "Disable ${preset.displayName}",
+                                "Disabling an active open-source adult filter feed requires Partner TOTP or a 24-hour cooldown."
+                            ) {
+                                OpenSourceFilterManager.setPresetEnabled(context, preset, false)
+                                onRulesChanged()
+                            }
+                        } else {
+                            OpenSourceFilterManager.setPresetEnabled(context, preset, enable)
+                            onRulesChanged()
+                        }
+                    }
+                )
             }
         }
 
@@ -733,5 +803,251 @@ fun PendingRemovalItemRow(
                 Text("Keep Rule", color = colors.red, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
+    }
+}
+
+@Composable
+private fun OpenSourceAdultFilterFeedsCard(
+    syncState: FilterSyncState,
+    onSyncNow: () -> Unit,
+    onToggleAutoSync: (Boolean) -> Unit,
+    onToggleWifiOnly: (Boolean) -> Unit,
+    onTogglePreset: (AdultFilterPreset, Boolean) -> Unit
+) {
+    val colors = ZevTheme.colors
+    val badgeLabel = when {
+        syncState.isSyncing -> "SYNCING"
+        syncState.lastError != null -> "ERROR"
+        syncState.totalSyncedDomains > 0 -> "ACTIVE"
+        else -> "READY"
+    }
+    val badgeColor = when {
+        syncState.isSyncing -> colors.teal
+        syncState.lastError != null -> colors.red
+        syncState.totalSyncedDomains > 0 -> colors.green
+        else -> colors.textMuted
+    }
+    val lastSyncLabel = remember(syncState.lastSyncMs) {
+        if (syncState.lastSyncMs <= 0L) {
+            "Never synced"
+        } else {
+            SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(syncState.lastSyncMs))
+        }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("open_source_feeds_card"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.surface),
+        border = BorderStroke(1.dp, colors.border)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Open-Source Adult Filter Feeds",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                ZevStatusBadge(label = badgeLabel, color = badgeColor)
+            }
+
+            Text(
+                text = "Locally cached community blocklists merged into the non-bypassable DNS adult baseline.",
+                fontSize = 12.sp,
+                color = colors.textSecondary
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.background)
+                    .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                    .padding(12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Last synced: $lastSyncLabel",
+                        fontSize = 12.sp,
+                        color = colors.textSecondary
+                    )
+                    Text(
+                        text = "${syncState.totalSyncedDomains} synced domains active",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.teal,
+                        modifier = Modifier.testTag("open_source_synced_count")
+                    )
+                    if (!syncState.lastError.isNullOrBlank()) {
+                        Text(
+                            text = "Last error: ${syncState.lastError}",
+                            fontSize = 12.sp,
+                            color = colors.red,
+                            modifier = Modifier.testTag("open_source_sync_error")
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = onSyncNow,
+                enabled = !syncState.isSyncing,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 46.dp)
+                    .testTag("open_source_sync_now_button"),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.teal,
+                    disabledContainerColor = colors.teal.copy(alpha = 0.5f)
+                ),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                if (syncState.isSyncing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = colors.tealBtnFg,
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Syncing...", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.tealBtnFg)
+                } else {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.tealBtnFg)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sync Now", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.tealBtnFg)
+                }
+            }
+
+            HorizontalDivider(color = colors.border)
+
+            FeedToggleRow(
+                title = "Auto-Sync Daily",
+                subtitle = "Automatically refresh enabled adult blocklists every 24h",
+                checked = syncState.autoSyncEnabled,
+                onCheckedChange = onToggleAutoSync,
+                modifier = Modifier.testTag("open_source_auto_sync_switch")
+            )
+            HorizontalDivider(color = colors.border)
+            FeedToggleRow(
+                title = "Sync Over Wi-Fi Only",
+                subtitle = "Defer background downloads on metered connections (Sync Now overrides)",
+                checked = syncState.wifiOnly,
+                onCheckedChange = onToggleWifiOnly,
+                modifier = Modifier.testTag("open_source_wifi_only_switch")
+            )
+            HorizontalDivider(color = colors.border)
+
+            Text(
+                text = "Blocklist Presets",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary
+            )
+
+            AdultFilterPreset.entries.forEach { preset ->
+                val enabled = syncState.enabledPresetIds.contains(preset.id)
+                val loadedCount = syncState.perPresetCounts[preset.id] ?: 0
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.background)
+                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                        .toggleable(
+                            value = enabled,
+                            role = Role.Switch,
+                            onValueChange = { onTogglePreset(preset, it) }
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("open_source_preset_switch_${preset.id}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = preset.displayName,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            ZevStatusBadge(
+                                label = preset.approxSizeLabel,
+                                color = if (enabled) colors.teal else colors.textMuted
+                            )
+                        }
+                        Text(
+                            text = preset.description,
+                            fontSize = 12.sp,
+                            color = colors.textSecondary
+                        )
+                        Text(
+                            text = if (loadedCount > 0) "$loadedCount domains loaded" else "Not cached yet",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (loadedCount > 0) colors.green else colors.textMuted
+                        )
+                    }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.greenBtnFg,
+                            checkedTrackColor = colors.greenBtn,
+                            uncheckedThumbColor = colors.textMuted,
+                            uncheckedTrackColor = colors.surface
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = ZevTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+            Text(subtitle, fontSize = 12.sp, color = colors.textSecondary)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.greenBtnFg,
+                checkedTrackColor = colors.greenBtn,
+                uncheckedThumbColor = colors.textMuted,
+                uncheckedTrackColor = colors.background
+            )
+        )
     }
 }

@@ -21,6 +21,7 @@ import com.zevbuild.zevblock.R
 import com.zevbuild.zevblock.core.accessibility.BrowserUrlExtractor
 import com.zevbuild.zevblock.core.accessibility.NsfwContentDetector
 import com.zevbuild.zevblock.core.accessibility.SettingsTamperGuard
+import com.zevbuild.zevblock.core.accessibility.TrustedAppExemptions
 import com.zevbuild.zevblock.core.diagnostics.AppLogger
 import com.zevbuild.zevblock.core.diagnostics.CrashGuardManager
 import com.zevbuild.zevblock.core.diagnostics.LogCategory
@@ -327,6 +328,12 @@ class ShieldAccessibilityService : AccessibilityService() {
                             )
                             return
                         }
+                    } else if (shouldSkipScreenTextInspection(packageName)) {
+                        AppLogger.d(
+                            LogCategory.ACCESSIBILITY,
+                            TAG,
+                            "Skipped screen-text NSFW scan for exempt accounting/finance app ($packageName)"
+                        )
                     } else {
                         val windowNsfw = inspectWindowForNsfw(rootNode, depth = 0)
                         val shouldBlockWindow = if (windowNsfw != null) {
@@ -369,6 +376,14 @@ class ShieldAccessibilityService : AccessibilityService() {
             node.recycle()
         } catch (_: Throwable) {
         }
+    }
+
+    internal fun shouldSkipScreenTextInspection(packageName: String): Boolean {
+        return isAccountingAppExemptionEnabled &&
+            TrustedAppExemptions.isScreenTextExemptApp(
+                packageName,
+                browserUrlExtractor::isSupportedBrowser
+            )
     }
 
     private fun isExemptPackage(packageName: String): Boolean {
@@ -558,6 +573,8 @@ class ShieldAccessibilityService : AccessibilityService() {
         var isNsfwFilterEnabled: Boolean = true
         var isChatWarningEnabled: Boolean = true
         var isSettingsGuardEnabled: Boolean = true
+        @Volatile
+        var isAccountingAppExemptionEnabled: Boolean = true
 
         private val _isServiceActive = MutableStateFlow(false)
         val isServiceActive: StateFlow<Boolean> = _isServiceActive.asStateFlow()
