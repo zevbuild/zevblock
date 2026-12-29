@@ -12,7 +12,7 @@ This document details the languages, SDK targets, build configurations, dependen
 | **Language** | Kotlin 2.2.10 | Target JVM bytecode: Java 11 (`JavaVersion.VERSION_11`) |
 | **UI Framework** | Jetpack Compose + Material 3 | Compose BOM `2024.09.00` |
 | **Build System** | Gradle (Kotlin DSL `.gradle.kts`) | AGP (Android Gradle Plugin) `9.1.1` |
-| **Packaging Version** | VersionCode `32`, VersionName `2026.12.13.15` | Defined in `app/build.gradle.kts` (`version.json`) |
+| **Packaging Version** | VersionCode `33`, VersionName `2026.12.13.16` | Defined in `app/build.gradle.kts` (`version.json`) |
 
 ---
 
@@ -70,6 +70,16 @@ Run these commands from the root directory of the workspace:
 ```bash
 .\gradlew.bat clean
 ```
+
+### 4. Weekly Outside-Repo Backup (Windows PowerShell 5.1)
+```powershell
+# Preview without creating or deleting files
+.\scripts\backup.cmd -DryRun
+
+# Create verified backup in ..\zevblock-backups\<YYYY-MM-DD>\ (retains latest 8)
+.\scripts\backup.cmd
+```
+See [`.agents/rules/weekly-backup.md`](../.agents/rules/weekly-backup.md) for `-DataJson`, `-BackupRoot`, `-KeepCount`, and restore verification.
 
 ---
 

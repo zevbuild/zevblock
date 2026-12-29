@@ -182,6 +182,25 @@ Tested components in [`ZevBlockCoreTest.kt`](app/src/test/java/com/zevbuild/zevb
 
 ---
 
+## 💾 Weekly Repository Backup (Windows)
+
+ZevBlock includes a safe, outside-repository weekly backup workflow stored in the sibling directory `..\zevblock-backups\<YYYY-MM-DD>\` (keeping the latest 8 weekly date-named folders):
+
+```powershell
+# Preview actions with zero disk changes
+.\scripts\backup.cmd -DryRun
+
+# Create a verified backup (Git bundle --all + clean HEAD zip + SHA-256 manifest)
+.\scripts\backup.cmd
+
+# Optional: include and validate a UTF-8 JSON export
+.\scripts\backup.cmd -DataJson "C:\path\to\export.json"
+```
+
+Backups automatically exclude `.env`, `debug.keystore`, `local.properties`, and untracked files, and refuse to write inside the repository root. See [`.agents/rules/weekly-backup.md`](.agents/rules/weekly-backup.md) for retention, privacy rules, and the monthly restore-verification guide.
+
+---
+
 ## 🏗️ Project Directory Structure
 
 ```
@@ -236,8 +255,16 @@ zevblock/
 │   │           └── strings.xml                        # Localized labels and string resources
 │   └── test/java/com/zevbuild/zevblock/
 │       └── ZevBlockCoreTest.kt                        # Core unit test suite
+├── .agents/rules/
+│   └── weekly-backup.md                               # Weekly backup policy & restore guide
 ├── .github/workflows/
 │   └── build.yml                                      # Automated CI build & release workflow
+├── scripts/
+│   ├── backup.ps1                                     # Weekly outside-repo backup script (PS 5.1)
+│   ├── backup.cmd                                     # Windows batch wrapper for backup.ps1
+│   ├── release.ps1 / release.cmd                      # Release automation scripts
+│   ├── rollback.ps1 / rollback.cmd                    # Release rollback scripts
+│   └── history.ps1 / history.cmd                      # Release tag & live version inspection
 ├── build.gradle.kts                                   # Root build script
 ├── settings.gradle.kts                                # Gradle settings
 └── README.md                                          # Documentation

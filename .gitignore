@@ -16,3 +16,11 @@
 local.properties
 .env
 debug.keystore
+
+# Local backup artifacts (must stay outside repo)
+*.bundle
+*.bak
+backup-manifest.txt
+*-backup.json
+*-backups/
+zevblock-*.zip

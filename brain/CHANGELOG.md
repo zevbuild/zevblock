@@ -28,6 +28,32 @@
 
 ## 🕒 Change History
 
+### [2026-12-29 12:36] - Update Documentation for Weekly Backup & v2026.12.13.16
+- **AI Agent / Model**: Antigravity (Gemini Helium (High))
+- **Objective**: Synchronize project docs with the new weekly backup workflow, the first live backup (`2026-12-29`), and current version metadata in `version.json` (`v2026.12.13.16` / Build `33`).
+- **Files Modified / Created**:
+  - `README.md` - Added **Weekly Repository Backup (Windows)** section and listed `.agents/rules/` and `scripts/` in the directory tree.
+  - `brain/README.md` - Added `.agents/rules/weekly-backup.md` and `scripts/` to the directory map.
+  - `brain/SYSTEM_STATE.md` - Synced version header to `v2026.12.13.16 / Build 33` and added **Weekly Repository Backup** operational row.
+  - `brain/TECH_STACK.md` - Synced packaging version to `VersionCode 33` / `VersionName 2026.12.13.16` and added backup command section.
+- **Security, Battery & Privacy Audit**:
+  - Documentation-only change; no Android code or security/privacy rules affected.
+- **Verification**:
+  - Verified against `version.json` and first live backup output in `..\zevblock-backups\2026-12-29\`.
+
+### [2026-12-29 12:25] - Add Weekly Outside-Repo Backup System
+- **AI Agent / Model**: Antigravity (Gemini Helium (High))
+- **Objective**: Set up a safe, repeatable weekly backup workflow storing verified Git bundles, tracked HEAD snapshots, optional validated JSON exports, and SHA-256 manifests outside the repository.
+- **Files Modified / Created**:
+  - `scripts/backup.ps1` *(new)* - PowerShell 5.1 backup script with `Set-StrictMode -Version Latest`, outside-repo safety guard, uncommitted-changes warning, strict UTF-8 `-DataJson` validation & top-level counts, verified `git bundle --all`, `git archive` HEAD zip, UTF-8 no-BOM `backup-manifest.txt` with SHA-256 checksums, and strict date-folder retention (`-KeepCount`, default 8).
+  - `scripts/backup.cmd` *(new)* - Thin Windows batch wrapper invoking `scripts/backup.ps1` and propagating `%ERRORLEVEL%`.
+  - `.agents/rules/weekly-backup.md` *(new)* - Documents weekly cadence, outside-repo storage, retention, privacy/never-commit rules, usage examples, inclusions/exclusions, and monthly restore verification.
+  - `.gitignore` - Added `*.bundle`, `*.bak`, `backup-manifest.txt`, `*-backup.json`, `*-backups/`, and `zevblock-*.zip`.
+- **Security, Battery & Privacy Audit**:
+  - No Android runtime code touched; no impact on security guards, battery, or privacy. Enforces exclusion of untracked secrets (`.env`, `debug.keystore`, `local.properties`) and prevents writing backups inside the repository.
+- **Verification**:
+  - Verified with `.\scripts\backup.cmd -DryRun` (zero files created or deleted) and ran the first live backup at `..\zevblock-backups\2026-12-29\` (`zevblock-2026-12-29.bundle`, `zevblock-2026-12-29-head.zip`, `backup-manifest.txt`; `git bundle verify` passed).
+
 ### [2026-12-13 22:53] - Update Project Documentation
 - **Change:** Synchronized `README.md`, `brain/ARCHITECTURE.md`, `brain/TECH_STACK.md`, and `brain/SYSTEM_STATE.md` with v2026.12.13.15 features (persistent CI signing & `.sha256` assets, auto-updating OTA & Device Owner self-updates, 24h open-source adult filter feeds, encrypted DoH upstream, Option A/B accounting `XXX` exemptions, and multi-language lexicon).
 

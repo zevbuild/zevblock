@@ -21,6 +21,14 @@ Releases follow the Father-of-Main scheme (`vYYYY.MM.DD.N`) and are created via 
 
 
 
+
+## [v2026.12.29.1] - 2026-12-29
+
+- **Type:** Release
+- **Version:** `2026.12.29.1` (`versionCode 34`)
+- **Commit:** `1caac5a`
+- **Summary:** Add weekly outside-repo backup system and update docs
+
 ## [v2026.12.13.16] - 2026-12-13
 
 - **Type:** Release

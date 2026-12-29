@@ -33,7 +33,10 @@ Welcome to the central intelligence hub of **ZevBlock**. This directory is struc
 ```text
 zevblock/
 ├── AGENT_RULES.md             # AI operational mandate & Change Lock rules
+├── .agents/rules/
+│   └── weekly-backup.md       # Weekly outside-repo backup policy & restore guide
 ├── .cursorrules               # Cursor AI integration rules
+├── scripts/                   # Release, rollback, history & weekly backup scripts
 ├── .github/
 │   ├── copilot-instructions.md# GitHub Copilot directives
 │   └── workflows/build.yml    # Automated CI/CD for release APK builds
